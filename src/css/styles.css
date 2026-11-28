@@ -881,7 +881,6 @@ body.chat-locked { overflow: hidden; }
 
 /* Free consultation: account step */
 .quiz [hidden] { display: none !important; }
-.account-mode { margin: 0 0 16px; }
 .quiz .notice { margin-bottom: 16px; }
 .contact-actions { margin-top: 28px; display: grid; gap: 14px; justify-items: end; text-align: right; }
 .account-cta { display: grid; gap: 6px; justify-items: end; }

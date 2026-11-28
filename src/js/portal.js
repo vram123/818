@@ -47,6 +47,17 @@ var EXPIRED_MESSAGE = "Your session has expired. Please log in again.";
 
 var never = new Promise(function () {});
 
+// Answers from the free consultation (pages/consultation.html), kept in this
+// tab's sessionStorage until the person has an account. The dashboard sends
+// them to POST /consultation and clears them.
+var PENDING_KEY = "pending-consultation";
+function pendingConsultation() {
+  try { return JSON.parse(sessionStorage.getItem(PENDING_KEY) || "null"); } catch (e) { return null; }
+}
+function clearPendingConsultation() {
+  try { sessionStorage.removeItem(PENDING_KEY); } catch (e) {}
+}
+
 function currentPage() {
   return location.pathname.split("/").pop();
 }
@@ -305,9 +316,10 @@ function commentsSection(comments, intakeId) {
 }
 
 // ---------- Live messages ----------
-// A conversation between the client and Garo on one intake form. Messages
-// are sent with POST /intakes/:id/messages and arrive over a WebSocket
-// (/intakes/:id/live) the moment either side sends one, along with typing
+// A conversation between the client and Garo on one intake form or free
+// consultation request. thread is "/intakes/<id>" or "/consultations/<id>".
+// Messages are sent with POST <thread>/messages and arrive over a WebSocket
+// (<thread>/live) the moment either side sends one, along with typing
 // notices and whether the other side has the conversation open. Whenever the
 // socket (re)connects, the page first fetches anything it missed, with
 // passive=1 so this automatic traffic never keeps an idle session alive.
@@ -315,11 +327,11 @@ function commentsSection(comments, intakeId) {
 // textContent only, as above.
 var MESSAGE_SENSITIVE = "Please do not put Social Security, bank or account numbers in messages.";
 
-function liveUrl(intakeId) {
-  return API_BASE.replace(/^http/, "ws") + "/intakes/" + intakeId + "/live";
+function liveUrl(thread) {
+  return API_BASE.replace(/^http/, "ws") + thread + "/live";
 }
 
-function messagesSection(intakeId, side, otherName) {
+function messagesSection(thread, side, otherName, about) {
   var box = el("section", "thread");
   var head = el("div", "thread-head");
   head.appendChild(el("h3", null, "Messages with " + otherName));
@@ -328,7 +340,7 @@ function messagesSection(intakeId, side, otherName) {
   box.appendChild(head);
   box.appendChild(el("p", "comments-hint", side === "garo"
     ? "The client sees these on their dashboard right away."
-    : "Ask Garo anything about this form. Never send Social Security, bank or account numbers here."));
+    : "Ask Garo anything about " + (about || "this form") + ". Never send Social Security, bank or account numbers here."));
 
   var list = el("ol", "message-list");
   list.setAttribute("aria-live", "polite");
@@ -395,7 +407,7 @@ function messagesSection(intakeId, side, otherName) {
 
   function catchUp() {
     var query = "?passive=1" + (lastAt ? "&after=" + encodeURIComponent(lastAt) : "");
-    return api("/intakes/" + intakeId + "/messages" + query).then(function (data) {
+    return api(thread + "/messages" + query).then(function (data) {
       data.messages.forEach(add);
     });
   }
@@ -412,7 +424,7 @@ function messagesSection(intakeId, side, otherName) {
   function openSocket() {
     if (stopped) return;
     try {
-      socket = new WebSocket(liveUrl(intakeId));
+      socket = new WebSocket(liveUrl(thread));
     } catch (e) {
       retryLater();
       return;
@@ -486,7 +498,7 @@ function messagesSection(intakeId, side, otherName) {
     }
     error.textContent = "";
     send.disabled = true;
-    api("/intakes/" + intakeId + "/messages", { method: "POST", body: { body: body } }).then(function (data) {
+    api(thread + "/messages", { method: "POST", body: { body: body } }).then(function (data) {
       add(data.message);
       text.value = "";
     }, function (err) {
@@ -561,6 +573,15 @@ if (loginForm) {
 var signupForm = document.getElementById("signup-form");
 if (signupForm) {
   if (!API_BASE) showError("portal-error", PORTAL_OFF);
+  // Coming from the free consultation: fill in the name and email they gave,
+  // and log in sends them to the dashboard, which saves the answers.
+  var pending = pendingConsultation();
+  if (pending) {
+    document.getElementById("consult-note").hidden = false;
+    if (pending.name) signupForm.elements.name.value = pending.name;
+    if (pending.email) signupForm.elements.email.value = pending.email;
+    document.querySelectorAll('a[href="login.html"]').forEach(function (a) { a.href = "login.html?next=dashboard.html"; });
+  }
   signupForm.addEventListener("submit", function (e) {
     e.preventDefault();
     var f = signupForm.elements;
@@ -574,7 +595,7 @@ if (signupForm) {
       method: "POST",
       body: { name: f.name.value, email: f.email.value, password: f.password.value },
     }).then(function () {
-      location.href = "intake.html";
+      location.href = pendingConsultation() ? "dashboard.html" : "intake.html";
     }, function (err) {
       showError("portal-error", err.message);
       submitting(signupForm, false);
@@ -591,6 +612,18 @@ if (dashboard) {
     var params = new URLSearchParams(location.search);
     if (params.get("sent")) document.getElementById("sent-note").hidden = false;
     if (params.get("saved")) document.getElementById("saved-note").hidden = false;
+    var pending = pendingConsultation();
+    if (!pending) return;
+    return api("/consultation", { method: "POST", body: pending.answers }).then(function () {
+      clearPendingConsultation();
+      document.getElementById("consult-saved-note").hidden = false;
+    }, function (err) {
+      // Bad answers will not get better on a retry, so drop them; a network
+      // error keeps them for the next visit to the dashboard in this tab.
+      if (err.status === 400) clearPendingConsultation();
+      showError("portal-error", "Your consultation answers could not be saved: " + err.message);
+    });
+  }).then(function () {
     return api("/intake");
   }).then(function (data) {
     var intake = data.intake;
@@ -619,10 +652,22 @@ if (dashboard) {
     actions.appendChild(edit);
     var card = intakeCard(intake);
     card.appendChild(commentsSection(data.comments || []));
-    var chat = messagesSection(intake.id, "client", "Garo");
+    var chat = messagesSection("/intakes/" + intake.id, "client", "Garo");
     card.appendChild(chat.node);
     card.appendChild(actions);
     list.appendChild(card);
+    chat.start();
+  }).then(function () {
+    return api("/consultation");
+  }).then(function (data) {
+    if (!data.consultation) return;
+    // Chat with Garo about the consultation, so someone who has not sent an
+    // intake form yet can still talk to him.
+    var card = consultationCard(data.consultation);
+    var chat = messagesSection("/consultations/" + data.consultation.id, "client", "Garo", "your consultation");
+    card.appendChild(chat.node);
+    document.getElementById("consult-list").appendChild(card);
+    document.getElementById("consult-section").hidden = false;
     chat.start();
   }).catch(function (err) {
     showError("portal-error", err.message);
@@ -745,16 +790,16 @@ if (admin) {
 
   // Each form's conversation starts closed, so a long list does not open a
   // socket per form. Forms whose last message is from the client are flagged.
-  function adminThread(intake, clientName) {
+  function adminThread(item, thread, clientName) {
     var wrap = el("div", "thread-toggle");
-    var info = intake.messages || { count: 0 };
+    var info = item.messages || { count: 0 };
     var waiting = info.lastFrom === "client";
     var button = el("button", "pill", info.count ? "Open messages (" + info.count + ")" : "Message " + clientName);
     button.type = "button";
     wrap.appendChild(button);
     if (waiting) wrap.appendChild(el("span", "badge waiting", "Client waiting"));
     button.addEventListener("click", function () {
-      var chat = messagesSection(intake.id, "garo", clientName);
+      var chat = messagesSection(thread, "garo", clientName);
       openChats.push(chat);
       wrap.replaceWith(chat.node);
       chat.start();
@@ -764,8 +809,12 @@ if (admin) {
   }
 
   function load() {
-    openChats.forEach(function (chat) { chat.stop(); });
-    openChats = [];
+    // Close the intake list's chats; open consultation chats stay as they are.
+    openChats = openChats.filter(function (chat) {
+      if (!adminList.contains(chat.node)) return true;
+      chat.stop();
+      return false;
+    });
     filterButtons.forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.filter === filter)); });
     var query = filter === "all" ? "" : "?status=" + filter;
     return api("/admin/intakes" + query).then(function (data) {
@@ -800,7 +849,7 @@ if (admin) {
         who.appendChild(stage);
         var card = intakeCard(intake, who);
         card.appendChild(commentsSection(intake.comments || [], intake.id));
-        card.appendChild(adminThread(intake, client.name));
+        card.appendChild(adminThread(intake, "/intakes/" + intake.id, client.name));
         adminList.appendChild(card);
       });
     });
@@ -825,7 +874,9 @@ if (admin) {
           tel.href = "tel:" + c.answers.phone.replace(/[^0-9+]/g, "");
           who.appendChild(tel);
         }
-        consultList.appendChild(consultationCard(c, who));
+        var card = consultationCard(c, who);
+        card.appendChild(adminThread(c, "/consultations/" + c.id, client.name));
+        consultList.appendChild(card);
       });
     });
   }

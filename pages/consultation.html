@@ -142,23 +142,12 @@
           <fieldset class="step" data-step="contact">
             <legend><h2>Where can Garo reach you?</h2></legend>
             <p class="step-lead">Garo will follow up within one business day.</p>
-            <div class="filters account-mode" id="account-mode" role="group" aria-label="Account" hidden>
-              <button type="button" data-mode="signup" aria-pressed="true">Create account</button>
-              <button type="button" data-mode="login" aria-pressed="false">I have an account</button>
-            </div>
-            <p class="notice" id="account-user" hidden></p>
             <div class="form">
               <label>Name
                 <input type="text" name="name" autocomplete="name" maxlength="100" required>
               </label>
               <label>Email
                 <input type="email" name="email" autocomplete="email" required>
-              </label>
-              <label hidden>Password <span class="optional" id="password-hint">At least 10 characters.</span>
-                <input type="password" name="password" autocomplete="new-password" maxlength="200">
-              </label>
-              <label hidden>Confirm password
-                <input type="password" name="confirm" autocomplete="new-password" maxlength="200">
               </label>
               <label>Phone <span class="optional">(optional)</span>
                 <input type="tel" name="phone" autocomplete="tel" maxlength="25">
@@ -176,18 +165,11 @@
           </fieldset>
 
           <div class="step" data-step="done" tabindex="-1">
-            <h2 id="done-title">Almost done!</h2>
+            <h2>Almost done!</h2>
             <div class="script">thank you</div>
-            <div id="done-email">
-              <p class="step-lead">Your email app should now be open with your answers filled in. Press <strong>send</strong> so they reach Garo.</p>
-              <p class="step-lead">Nothing opened? Email <a href="mailto:garog@818accountingserve.com">garog@818accountingserve.com</a> or call <a href="tel:+13109411144">310-941-1144</a>.</p>
-            </div>
-            <div id="done-saved" hidden>
-              <p class="step-lead">Your answers are saved to your account, and Garo will follow up within one business day.</p>
-              <p class="step-lead">Need answers sooner? Call <a href="tel:+13109411144">310-941-1144</a>.</p>
-            </div>
+            <p class="step-lead">Your email app should now be open with your answers filled in. Press <strong>send</strong> so they reach Garo.</p>
+            <p class="step-lead">Nothing opened? Email <a href="mailto:garog@818accountingserve.com">garog@818accountingserve.com</a> or call <a href="tel:+13109411144">310-941-1144</a>.</p>
             <div class="step-actions">
-              <a class="btn primary" id="done-portal" href="dashboard.html" hidden>Go to Your Portal <span aria-hidden="true">&rarr;</span></a>
               <a class="btn" href="../index.html">Back to Home</a>
             </div>
           </div>
@@ -256,6 +238,6 @@
 
   <script src="../src/js/main.js"></script>
   <script src="../src/js/chat.js"></script>
-  <script src="../src/js/consultation.js"></script>
+  <script src="../src/js/consultation.js?v=20261128"></script>
 </body>
 </html>

@@ -34,5 +34,6 @@ async function ensureIndexes(db) {
     db.collection("consultations").createIndex({ createdAt: -1 }),
     db.collection("comments").createIndex({ userId: 1, createdAt: 1 }),
     db.collection("messages").createIndex({ intakeId: 1, createdAt: 1 }),
+    db.collection("messages").createIndex({ consultationId: 1, createdAt: 1 }, { sparse: true }),
   ]);
 }

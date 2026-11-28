@@ -1,7 +1,7 @@
 // 818 Accounting Serve API (Cloudflare Worker)
 //   POST /chat      Taxo chat assistant (Gemini), see chat.js
-//   /auth/*, /intake, /intakes/*, /admin/*   client portal, see api.js
-//   /intakes/:id/live   WebSocket for live client and Garo messages, see room.js
+//   /auth/*, /intake, /intakes/*, /consultation, /consultations/*, /admin/*   client portal, see api.js
+//   /intakes/:id/live, /consultations/:id/live   WebSocket for live client and Garo messages, see room.js
 
 import { handleChat } from "./chat.js";
 import { handleApi, handleLive } from "./api.js";

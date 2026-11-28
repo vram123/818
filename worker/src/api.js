@@ -285,7 +285,10 @@ async function submitConsultation({ db, request, env }) {
   const doc = { userId: user._id, answers, createdAt: new Date() };
   const { insertedId } = await consultations.insertOne(doc);
   doc._id = insertedId;
+  // The old requests' messages go with them, as with intake forms.
+  const old = await consultations.find({ userId: user._id, _id: { $ne: insertedId } }, { projection: { _id: 1 } }).toArray();
   await consultations.deleteMany({ userId: user._id, _id: { $ne: insertedId } });
+  if (old.length) await db.collection("messages").deleteMany({ consultationId: { $in: old.map((d) => d._id) } });
   return [{ consultation: publicConsultation(doc) }, 201];
 }
 
@@ -301,11 +304,30 @@ async function adminConsultations({ db, request, env }) {
   const ids = [...new Map(docs.map((d) => [d.userId.toString(), d.userId])).values()];
   const users = await db.collection("users").find({ _id: { $in: ids } }, { projection: { name: 1, email: 1 } }).toArray();
   const byId = new Map(users.map((u) => [u._id.toString(), u]));
+  const threads = await threadSummary(db, "consultationId", docs);
   const consultations = docs.map((d) => {
     const u = byId.get(d.userId.toString());
-    return { ...publicConsultation(d), client: u ? { name: u.name, email: u.email } : null };
+    return {
+      ...publicConsultation(d),
+      client: u ? { name: u.name, email: u.email } : null,
+      messages: threads.get(d._id.toString()) || { count: 0, lastFrom: null, lastAt: null },
+    };
   });
   return [{ consultations }, 200];
+}
+
+// How many messages each intake form or consultation (field is "intakeId"
+// or "consultationId") has and who sent the last one, so Garo's lists can
+// flag the ones where the client is waiting for an answer.
+async function threadSummary(db, field, docs) {
+  const threads = new Map();
+  const summary = await db.collection("messages").aggregate([
+    { $match: { [field]: { $in: docs.map((d) => d._id) } } },
+    { $sort: { createdAt: -1 } },
+    { $group: { _id: "$" + field, count: { $sum: 1 }, lastFrom: { $first: "$from" }, lastAt: { $first: "$createdAt" } } },
+  ]).toArray();
+  for (const t of summary) threads.set(t._id.toString(), { count: t.count, lastFrom: t.lastFrom, lastAt: t.lastAt });
+  return threads;
 }
 
 async function adminIntakes({ db, request, url, env }) {
@@ -322,15 +344,7 @@ async function adminIntakes({ db, request, url, env }) {
     if (!comments.has(key)) comments.set(key, []);
     comments.get(key).push(publicComment(c));
   }
-  // How many messages each form has and who sent the last one, so the list
-  // can flag forms where the client is waiting for an answer.
-  const threads = new Map();
-  const summary = await db.collection("messages").aggregate([
-    { $match: { intakeId: { $in: docs.map((d) => d._id) } } },
-    { $sort: { createdAt: -1 } },
-    { $group: { _id: "$intakeId", count: { $sum: 1 }, lastFrom: { $first: "$from" }, lastAt: { $first: "$createdAt" } } },
-  ]).toArray();
-  for (const t of summary) threads.set(t._id.toString(), { count: t.count, lastFrom: t.lastFrom, lastAt: t.lastAt });
+  const threads = await threadSummary(db, "intakeId", docs);
   const intakes = docs.map((d) => {
     const u = byId.get(d.userId.toString());
     return {
@@ -380,15 +394,25 @@ async function setIntakeStatus({ db, ObjectId, request, params, env }) {
   return [{ ok: true }, 200];
 }
 
-// The intake a message route is about. Clients reach only their own form
-// (anyone else's is a plain 404); Garo reaches any.
-async function intakeFor(db, ObjectId, user, id) {
-  if (!ObjectId.isValid(id)) throw new HttpError(404, "Intake not found.");
+// Conversations hang off an intake form or a free consultation request:
+// /intakes/:id/... or /consultations/:id/..., with the messages keyed by
+// intakeId or consultationId.
+const THREADS = {
+  intakes: { field: "intakeId", missing: "Intake not found." },
+  consultations: { field: "consultationId", missing: "Consultation not found." },
+};
+
+// The form a message route is about, as { _id, userId, field }. Clients
+// reach only their own (anyone else's is a plain 404); Garo reaches any.
+async function threadFor(db, ObjectId, user, kind, id) {
+  const thread = THREADS[kind];
+  if (!thread) throw new HttpError(404, "Not found.");
+  if (!ObjectId.isValid(id)) throw new HttpError(404, thread.missing);
   const filter = { _id: new ObjectId(id) };
   if (user.role !== "admin") filter.userId = user._id;
-  const doc = await db.collection("intakes").findOne(filter, { projection: { userId: 1 } });
-  if (!doc) throw new HttpError(404, "Intake not found.");
-  return doc;
+  const doc = await db.collection(kind).findOne(filter, { projection: { userId: 1 } });
+  if (!doc) throw new HttpError(404, thread.missing);
+  return { _id: doc._id, userId: doc.userId, field: thread.field };
 }
 
 function sideOf(user) {
@@ -399,21 +423,21 @@ function room(env, intakeId) {
   return env.ROOMS.get(env.ROOMS.idFromName(String(intakeId)));
 }
 
-// The conversation on one intake. ?after=<ISO date> returns only newer
+// The conversation on one intake form or consultation. ?after=<ISO date> returns only newer
 // messages (the page catching up after a reconnect). ?passive=1 checks the
 // session without extending it, for those automatic catch-ups.
 async function listMessages({ db, ObjectId, request, url, params, env }) {
   const passive = url.searchParams.get("passive") === "1";
   const user = await requireUser(db, request, env, null, { touch: !passive });
-  const intake = await intakeFor(db, ObjectId, user, params.id);
-  const filter = { intakeId: intake._id };
+  const thread = await threadFor(db, ObjectId, user, params.kind, params.id);
+  const filter = { [thread.field]: thread._id };
   const after = new Date(url.searchParams.get("after") || "");
   if (!isNaN(after)) filter.createdAt = { $gte: after };
   const docs = await db.collection("messages").find(filter).sort({ createdAt: 1 }).limit(500).toArray();
   return [{ messages: docs.map(publicMessage) }, 200];
 }
 
-// Saves a message, then pushes it to every open page on this intake. Same
+// Saves a message, then pushes it to every open page on this conversation. Same
 // rule as the intake notes and comments: no SSNs or account numbers.
 async function sendMessage({ db, ObjectId, request, params, env }) {
   const user = await requireUser(db, request, env);
@@ -422,18 +446,18 @@ async function sendMessage({ db, ObjectId, request, params, env }) {
   if (!body) throw new HttpError(400, "Please write a message.");
   if (body.length > MESSAGE_MAX) throw new HttpError(400, `Messages can be up to ${MESSAGE_MAX} characters.`);
   if (looksSensitive(body)) throw new HttpError(400, "Please do not put Social Security, bank or account numbers in messages.");
-  const intake = await intakeFor(db, ObjectId, user, params.id);
+  const thread = await threadFor(db, ObjectId, user, params.kind, params.id);
   const from = sideOf(user);
   const messages = db.collection("messages");
-  const recent = await messages.countDocuments({ intakeId: intake._id, from, createdAt: { $gt: new Date(Date.now() - 60000) } });
+  const recent = await messages.countDocuments({ [thread.field]: thread._id, from, createdAt: { $gt: new Date(Date.now() - 60000) } });
   if (recent >= MESSAGES_PER_MINUTE) throw new HttpError(429, "You are sending messages too quickly. Please wait a minute.");
-  const doc = { intakeId: intake._id, userId: intake.userId, from, body, createdAt: new Date() };
+  const doc = { [thread.field]: thread._id, userId: thread.userId, from, body, createdAt: new Date() };
   const { insertedId } = await messages.insertOne(doc);
   doc._id = insertedId;
   const message = publicMessage(doc);
   if (env.ROOMS) {
     try {
-      await room(env, intake._id).fetch("https://room/broadcast", { method: "POST", body: JSON.stringify({ type: "message", message }) });
+      await room(env, thread._id).fetch("https://room/broadcast", { method: "POST", body: JSON.stringify({ type: "message", message }) });
     } catch (e) {
       // Saved anyway; the other side sees it when their page catches up.
       console.error("Could not push message", e);
@@ -458,33 +482,34 @@ const ROUTES = [
   ["PATCH", /^\/admin\/intakes\/(?<id>[^/]+)$/, setIntakeStatus],
   ["POST", /^\/admin\/intakes\/(?<id>[^/]+)\/comments$/, addComment],
   ["DELETE", /^\/admin\/comments\/(?<id>[^/]+)$/, deleteComment],
-  ["GET", /^\/intakes\/(?<id>[^/]+)\/messages$/, listMessages],
-  ["POST", /^\/intakes\/(?<id>[^/]+)\/messages$/, sendMessage],
+  ["GET", /^\/(?<kind>intakes|consultations)\/(?<id>[^/]+)\/messages$/, listMessages],
+  ["POST", /^\/(?<kind>intakes|consultations)\/(?<id>[^/]+)\/messages$/, sendMessage],
 ];
 
-// GET /intakes/:id/live with Upgrade: websocket. The person's session (not
-// extended, see currentUser) and access to the intake are checked here, then
-// the socket is handed to that intake's IntakeRoom. Browsers send the session
+// GET /intakes/:id/live or /consultations/:id/live with Upgrade: websocket.
+// The person's session (not extended, see currentUser) and access to the form
+// are checked here, then the socket is handed to that form's IntakeRoom
+// (rooms are named by the form's id, and ids never repeat across collections). Browsers send the session
 // cookie and Origin on WebSocket requests, and the Origin check keeps other
 // sites from opening one with a visitor's cookie.
 export async function handleLive(request, env, ctx) {
   const origin = request.headers.get("Origin") || "";
   if (!ALLOWED_ORIGINS.includes(origin)) return new Response("Origin not allowed", { status: 403 });
-  const match = new URL(request.url).pathname.match(/^\/intakes\/([^/]+)\/live$/);
+  const match = new URL(request.url).pathname.match(/^\/(intakes|consultations)\/([^/]+)\/live$/);
   if (!match || request.method !== "GET") return new Response("Not found", { status: 404 });
   if (!env.ROOMS) return new Response("Live messages are not set up", { status: 503 });
-  let side, intakeId;
+  let side, threadId;
   try {
-    [side, intakeId] = await withDb(env, ctx, async (db, ObjectId) => {
+    [side, threadId] = await withDb(env, ctx, async (db, ObjectId) => {
       const user = await requireUser(db, request, env, null, { touch: false });
-      const intake = await intakeFor(db, ObjectId, user, match[1]);
-      return [sideOf(user), intake._id];
+      const thread = await threadFor(db, ObjectId, user, match[1], match[2]);
+      return [sideOf(user), thread._id];
     });
   } catch (e) {
     if (!(e instanceof HttpError)) console.error("Live connect error", e);
     return new Response(null, { status: e instanceof HttpError ? e.status : 500 });
   }
-  return room(env, intakeId).fetch("https://room/connect", { headers: { Upgrade: "websocket", "X-Room-Side": side } });
+  return room(env, threadId).fetch("https://room/connect", { headers: { Upgrade: "websocket", "X-Room-Side": side } });
 }
 
 export async function handleApi(request, env, ctx) {

@@ -28,3 +28,18 @@ On the last step of the Free Consultation ("Where can Garo reach you?"), save th
 ## Follow-up: one button
 - Removed Email Garo. The last step has only **Create Account to Save Your Info**, with the account fields showing right away; it creates the account (or logs in) and saves every answer.
 - While the portal is off on the live site, the account fields are hidden and the button reads Send to Garo (email), so the page still works there.
+
+## Follow-up: button goes to signup, dashboard saves
+- The button did nothing useful when the local Worker was not running, and the dashboard code that shows the saved request had never been added (an edit silently missed).
+- New flow: the button keeps the answers in sessionStorage and opens signup.html (name and email filled in, Log in link goes to the dashboard). After signup or login, the dashboard saves the answers to the account and shows them under "Your free consultation request".
+- The password fields and account toggle were removed from the consultation page.
+- Tested the whole flow in headless Chrome against a local Mongo: questionnaire, signup, dashboard showing the saved answers.
+
+## Follow-up: chat with Garo about the consultation
+- The button looked dead in the browser because it still had the old `consultation.js` cached, which looked for the removed password fields and threw. The consultation and portal pages now load their scripts with `?v=20261128`; bump it when those scripts change.
+- Messages were only possible on an intake form, so a client who only did the consultation could not reach Garo. Consultations now have their own conversation: `GET|POST /consultations/:id/messages` and the WebSocket `/consultations/:id/live`, same rules as intake messages. Messages are stored with `consultationId` and deleted when a newer consultation replaces the old one.
+- Dashboard: the consultation card has a "Messages with Garo" box. Admin page: each consultation card has an "Open messages" button and a "Client waiting" badge.
+- Tested in headless Chrome against a local Mongo: questionnaire, signup, dashboard with the saved answers and a live chat (message sent); and the existing-account path (signup page, Log in link, dashboard). Garo's side was not tested in the browser.
+
+## Left for the user
+- Redeploy the Worker (`cd worker && npx wrangler deploy`) so the new message routes exist in production.
