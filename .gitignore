@@ -21,4 +21,10 @@ node_modules/
 
 # Cloudflare Worker local secrets and build output
 .dev.vars
+# Admin login: kept out of the public repo. The code rule, its template, the
+# password hash script and the session logs that describe how admin login works.
+worker/src/admin-code.js
+worker/src/admin-code.example.js
+worker/scripts/hash-admin-password.mjs
+claude-sessions/*admin*
 .wrangler/

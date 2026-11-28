@@ -2,9 +2,8 @@
 // Sends the conversation to the chat Worker (worker/), which holds the Gemini
 // key. Never put an API key in this file: everything here is public.
 
-var CHAT_API_URL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
-  ? "http://localhost:8787"
-  : ""; // set to the deployed Worker URL, e.g. https://818-chat.<account>.workers.dev
+// API_BASE comes from main.js, which every page loads first.
+var CHAT_API_URL = typeof API_BASE === "string" && API_BASE ? API_BASE + "/chat" : "";
 
 (function () {
   var history = [];
@@ -100,12 +99,26 @@ var CHAT_API_URL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
 
     var pending = add("assistant pending", "Thinking...");
     send.disabled = true;
-    fetch(CHAT_API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: history }),
-    })
-      .then(function (res) { return res.json(); })
+    // Retry once after a short pause: a busy model or a dropped connection
+    // usually works on the second try.
+    function ask(triesLeft) {
+      return fetch(CHAT_API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: history }),
+      })
+        .then(function (res) {
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          return res.json();
+        })
+        .catch(function (err) {
+          if (triesLeft <= 0) throw err;
+          return new Promise(function (resolve) { setTimeout(resolve, 1500); })
+            .then(function () { return ask(triesLeft - 1); });
+        });
+    }
+
+    ask(1)
       .then(function (data) {
         var reply = data.reply || FALLBACK;
         pending.className = "chat-msg assistant";

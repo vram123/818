@@ -1,6 +1,29 @@
 name = "818-chat"
 main = "src/index.js"
-compatibility_date = "2025-10-01"
+compatibility_date = "2026-11-20"
+# The MongoDB driver needs node:net and node:tls.
+compatibility_flags = ["nodejs_compat"]
 
-# The Gemini key is not stored here. Set it once with:
+# The site calls the API on port 8787 locally (API_BASE in src/js/main.js).
+[dev]
+port = 8787
+
+# One Durable Object per intake holds the live message sockets (src/room.js).
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "IntakeRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["IntakeRoom"]
+
+[vars]
+MONGODB_DB = "accounting_app"
+
+# Secrets are not stored here. Set them once with:
 #   npx wrangler secret put GEMINI_API_KEY
+#   npx wrangler secret put MONGODB_URI
+#   npx wrangler secret put ADMIN_PASSWORD_HASH   (npm run hash-admin-password)
+# Garo's daily admin code rule is not a secret here but the gitignored
+# src/admin-code.js (copy src/admin-code.example.js), bundled at deploy.
+# Locally they come from the repo-root .env (npm run dev passes --env-file ../.env).

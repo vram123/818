@@ -1,6 +1,9 @@
 // 818 Accounting Serve: free consultation questionnaire
-// Shows one question at a time, then opens the visitor's email app with the
-// answers addressed to Garo (the site is static, so there is no server to send it).
+// Shows one question at a time. On the last step the visitor creates an
+// account or logs in (or is already logged in) and the answers are saved to
+// that account through the portal API (POST /consultation), where Garo sees
+// them on admin.html. When the portal is off (API_BASE is empty), it opens the
+// visitor's email app with the answers addressed to Garo instead.
 
 (function () {
   var form = document.getElementById("quiz-form");
@@ -68,8 +71,13 @@
     if (name === "help" && !values("help").length) return "Please pick at least one.";
     if (name === "plans" && !values("plans").length) return "Please pick at least one, or None of these.";
     if (name === "contact") {
-      if (!form.elements.name.value.trim()) return "Please enter your name.";
-      if (!form.elements.email.checkValidity() || !form.elements.email.value.trim()) return "Please enter a valid email so Garo can reach you.";
+      var f = form.elements;
+      var shown = FIELDS[mode];
+      if (shown.indexOf("name") !== -1 && !f.name.value.trim()) return "Please enter your name.";
+      if (shown.indexOf("email") !== -1 && (!f.email.checkValidity() || !f.email.value.trim())) return "Please enter a valid email so Garo can reach you.";
+      if (mode === "signup" && f.password.value.length < 10) return "Please choose a password of at least 10 characters.";
+      if (mode === "signup" && f.password.value !== f.confirm.value) return "The passwords do not match.";
+      if (mode === "login" && !f.password.value) return "Please enter your password.";
     }
     return "";
   }
@@ -114,9 +122,10 @@
   // Enter moves forward instead of submitting early
   form.addEventListener("keydown", function (e) {
     usingPointer = false;
-    if (e.key === "Enter" && e.target.tagName !== "TEXTAREA" && current.dataset.step !== "contact") {
+    if (e.key === "Enter" && e.target.tagName !== "TEXTAREA" && e.target.tagName !== "BUTTON") {
       e.preventDefault();
-      goNext();
+      if (current.dataset.step !== "contact") goNext();
+      else saveAction();
     }
   });
 
@@ -154,19 +163,165 @@
   slider.addEventListener("input", updateEstimate);
   updateEstimate();
 
-  // Send: open the visitor's email app with every answer filled in
-  form.addEventListener("submit", function (e) {
-    e.preventDefault();
+  // ---------- Last step: save the answers to an account ----------
+  // One button, "Create Account to Save Your Info", saves every answer
+  // through the portal API, where Garo sees them on admin.html. Modes:
+  // signup / login (account fields showing), user (already logged in as a
+  // client), and email: only when the portal is off (API_BASE is empty), where
+  // the button becomes "Send to Garo" and opens the visitor's email app.
+  var FIELDS = {
+    email: ["name", "email"],
+    signup: ["name", "email", "password", "confirm"],
+    login: ["email", "password"],
+    user: []
+  };
+  var SAVE_LABELS = {
+    email: "Send to Garo ",
+    signup: "Create Account to Save Your Info ",
+    login: "Log In and Save ",
+    user: "Save to Your Account "
+  };
+  var mode = "email";
+  var user = null;
+  var accountAvailable = Boolean(API_BASE);
+  var modeButtons = document.querySelectorAll("[data-mode]");
+  var saveButton = document.getElementById("account-save");
+
+  function setMode(next) {
+    mode = next;
+    ["name", "email", "password", "confirm"].forEach(function (field) {
+      form.elements[field].closest("label").hidden = FIELDS[mode].indexOf(field) === -1;
+    });
+    form.elements.password.autocomplete = mode === "login" ? "current-password" : "new-password";
+    document.getElementById("password-hint").hidden = mode !== "signup";
+    document.getElementById("account-mode").hidden = mode !== "signup" && mode !== "login";
+    modeButtons.forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.mode === mode)); });
+    saveButton.firstChild.textContent = SAVE_LABELS[mode];
+    document.getElementById("account-perks").hidden = mode === "email";
+
+    var who = document.getElementById("account-user");
+    who.hidden = mode !== "user";
+    if (mode === "user") {
+      who.textContent = "Logged in as ";
+      var strong = document.createElement("strong");
+      strong.textContent = user.name;
+      who.appendChild(strong);
+      who.appendChild(document.createTextNode(" (" + user.email + "). "));
+      var out = document.createElement("button");
+      out.type = "button";
+      out.className = "link-button";
+      out.textContent = "Not you? Log out";
+      out.addEventListener("click", function () {
+        api("/auth/logout", { method: "POST", body: {} }).catch(function () {}).then(function () {
+          user = null;
+          setMode("signup");
+        });
+      });
+      who.appendChild(out);
+    }
+    error.textContent = "";
+  }
+
+  modeButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setMode(b.dataset.mode); });
+  });
+
+  function api(path, options) {
+    options = options || {};
+    return fetch(API_BASE + path, {
+      method: options.method || "GET",
+      credentials: "include",
+      headers: options.body ? { "Content-Type": "application/json" } : {},
+      body: options.body ? JSON.stringify(options.body) : undefined
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (res.ok) return data;
+        var err = new Error(data.error || "Something went wrong. Please try again.");
+        err.status = res.status;
+        throw err;
+      });
+    }, function () {
+      throw new Error("Could not reach the client portal. Please try again, or call 310-941-1144.");
+    });
+  }
+
+  setMode(accountAvailable ? "signup" : "email");
+  if (accountAvailable) {
+    api("/auth/me").then(function (data) {
+      // Garo's admin session cannot save a consultation, so he sees the
+      // form like a visitor.
+      if (data.user.role === "client") {
+        user = data.user;
+        setMode("user");
+      }
+    }, function () {});
+  }
+
+  function answers() {
+    var a = {
+      filing: value("filing"),
+      work: value("work"),
+      income: Number(slider.value),
+      help: values("help"),
+      plans: values("plans"),
+      phone: form.elements.phone.value.trim(),
+      notes: form.elements.notes.value.trim()
+    };
+    if (questions().indexOf(form.querySelector('[data-step="business"]')) !== -1) a.business = value("business");
+    return a;
+  }
+
+  // Creates the account or logs in (unless already logged in), then saves
+  // the answers. With the portal off it emails them instead.
+  function saveAction() {
+    if (mode === "email") { emailGaro(); return; }
     var problem = valid(current);
     if (problem) { error.textContent = problem; return; }
 
-    var name = form.elements.name.value.trim();
+    var f = form.elements;
+    var auth = Promise.resolve();
+    if (mode === "signup") {
+      auth = api("/auth/signup", { method: "POST", body: { name: f.name.value.trim(), email: f.email.value.trim(), password: f.password.value } });
+    } else if (mode === "login") {
+      auth = api("/auth/login", { method: "POST", body: { email: f.email.value.trim(), password: f.password.value } });
+    }
+    saveButton.disabled = true;
+    auth.then(function (data) {
+      if (data) {
+        user = data.user;
+        f.password.value = f.confirm.value = "";
+        setMode("user");
+      }
+      return api("/consultation", { method: "POST", body: answers() });
+    }).then(function () {
+      document.getElementById("done-title").textContent = "You're all set!";
+      document.getElementById("done-email").hidden = true;
+      document.getElementById("done-saved").hidden = false;
+      document.getElementById("done-portal").hidden = false;
+      show(form.querySelector('[data-step="done"]'));
+    }, function (err) {
+      if (mode === "signup" && err.status === 409) setMode("login");
+      else if (mode === "user" && err.status === 401) { user = null; setMode("login"); }
+      error.textContent = err.message;
+    }).then(function () {
+      saveButton.disabled = false;
+    });
+  }
+
+  // Portal off only: opens the visitor's email app with every answer filled in.
+  function emailGaro() {
+    var f = form.elements;
+    var name = user ? user.name : f.name.value.trim();
+    var email = user ? user.email : f.email.value.trim();
+    if (!name) { error.textContent = "Please enter your name."; return; }
+    if (!email || !f.email.checkValidity()) { error.textContent = "Please enter a valid email so Garo can reach you."; return; }
+
     var lines = [
       "Free consultation request",
       "",
       "Name: " + name,
-      "Email: " + form.elements.email.value.trim(),
-      "Phone: " + (form.elements.phone.value.trim() || "Not given"),
+      "Email: " + email,
+      "Phone: " + (f.phone.value.trim() || "Not given"),
       "",
       "Filing status: " + value("filing"),
       "Income from: " + value("work")
@@ -177,14 +332,17 @@
       "Wants help with: " + values("help").join(", "),
       "Plans this year: " + values("plans").join(", ")
     );
-    var notes = form.elements.notes.value.trim();
+    var notes = f.notes.value.trim();
     if (notes) lines.push("", "Notes: " + notes);
 
     window.location.href = "mailto:" + CONTACT_EMAIL +
       "?subject=" + encodeURIComponent("Free consultation request from " + name) +
       "&body=" + encodeURIComponent(lines.join("\n"));
     show(form.querySelector('[data-step="done"]'));
-  });
+  }
+
+  saveButton.addEventListener("click", saveAction);
+  form.addEventListener("submit", function (e) { e.preventDefault(); });
 
   show(current);
 })();

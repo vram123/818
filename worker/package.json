@@ -1,1 +1,19 @@
-{ "type": "module" }
+{
+  "name": "818-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787 --env-file ../.env",
+    "hash-admin-password": "node scripts/hash-admin-password.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "mongodb": "7.9.1"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.0"
+  },
+  "overrides": {
+    "bson": "^7.3.2"
+  }
+}
