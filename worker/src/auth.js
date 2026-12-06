@@ -125,9 +125,10 @@ export async function currentUser(db, request, env, { touch = true } = {}) {
     const key = await adminKey(env);
     return key && typeof session.adminKey === "string" && sameBytes(enc.encode(session.adminKey), enc.encode(key)) ? ADMIN : null;
   }
-  // Website accounts are always clients, whatever a database row says.
+  // Website accounts are always clients, whatever a database row says. A
+  // client Garo has blocked has no session at all.
   const user = await db.collection("users").findOne({ _id: session.userId }, { projection: { passwordHash: 0 } });
-  return user && { ...user, role: "client" };
+  return user && !user.blocked ? { ...user, role: "client" } : null;
 }
 
 export async function deleteSession(db, request) {

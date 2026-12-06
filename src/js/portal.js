@@ -170,6 +170,25 @@ function formatDate(iso) {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
+// A deadline is a plain "YYYY-MM-DD" date, so it is read as that day here
+// rather than as midnight UTC (which is the day before in California).
+function parseDay(day) {
+  var p = String(day).split("-");
+  return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+}
+
+function formatDay(day) {
+  return day ? parseDay(day).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
+}
+
+// The deadline line under an intake card's dates (empty when there is none).
+function showDeadline(card, deadline) {
+  var line = card.querySelector(".intake-deadline");
+  if (!line) return;
+  line.textContent = deadline ? "Deadline " + formatDay(deadline) : "";
+  line.hidden = !deadline;
+}
+
 // One intake as a card: date, status and every answer. Uses textContent only,
 // so nothing a client types can run as HTML.
 function intakeCard(intake, extra) {
@@ -180,9 +199,11 @@ function intakeCard(intake, extra) {
   var dates = "Sent " + formatDate(intake.createdAt);
   if (intake.updatedAt) dates += ", edited " + formatDate(intake.updatedAt);
   title.appendChild(el("small", null, dates));
+  title.appendChild(el("small", "intake-deadline"));
   head.appendChild(title);
   head.appendChild(el("span", "badge " + intake.status, STAGE_LABELS[intake.status] || intake.status));
   card.appendChild(head);
+  showDeadline(card, intake.deadline);
   if (extra) card.appendChild(extra);
 
   var list = el("dl", "answers");
@@ -781,12 +802,131 @@ if (intakeForm) {
 }
 
 // ---------- Accountant view ----------
+// admin.html has a sidebar of views, chosen by the address's #hash:
+// #intakes (every form, with comments and messages), #clients (a sheet of
+// every account), #manage (status and deadline of each form), #access
+// (block or delete accounts), #calendar (forms sent and edited, and
+// deadlines, by day) and #client/<id> (one client's portal, as they see it,
+// with Garo's controls). Every change Garo makes is sent to the API the
+// moment he makes it; a "Saving..." / "Saved" note beside it says how it went.
 var admin = document.getElementById("admin");
 if (admin) {
+  var VIEWS = {
+    intakes: "Client intake forms",
+    clients: "Clients",
+    manage: "Manage intake forms",
+    access: "Delete and block clients",
+    calendar: "Calendar",
+    client: "Client portal",
+  };
   var filter = "new";
   var adminList = document.getElementById("admin-list");
   var filterButtons = document.querySelectorAll("[data-filter]");
   var openChats = [];
+  var calMonth = new Date();
+  calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth(), 1);
+  var manageFilter = "all";
+  var clientSort = { key: "createdAt", dir: -1 };
+  var clientSearch = "";
+  var routeId = 0;
+
+  function stopChats(inside) {
+    openChats = openChats.filter(function (chat) {
+      if (inside && !inside.contains(chat.node)) return true;
+      chat.stop();
+      return false;
+    });
+  }
+
+  function clientLink(client, text) {
+    if (!client || !client.id) return el("span", null, text || (client && client.name) || "Deleted account");
+    var a = el("a", "client-link", text || client.name);
+    a.href = "#client/" + client.id;
+    return a;
+  }
+
+  function mailLink(email) {
+    var a = el("a", null, email);
+    a.href = "mailto:" + email;
+    return a;
+  }
+
+  // ----- Saving as you go -----
+  function saveFlag() {
+    var flag = el("span", "save-flag");
+    flag.setAttribute("role", "status");
+    return flag;
+  }
+
+  function autoSave(flag, request) {
+    flag.className = "save-flag saving";
+    flag.textContent = "Saving...";
+    return request.then(function (data) {
+      flag.className = "save-flag saved";
+      flag.textContent = "Saved";
+      return data;
+    }, function (err) {
+      flag.className = "save-flag failed";
+      flag.textContent = "Not saved: " + err.message;
+      throw err;
+    });
+  }
+
+  function patchIntake(intake, body, flag) {
+    return autoSave(flag, api("/admin/intakes/" + intake.id, { method: "PATCH", body: body })).then(function (data) {
+      intake.status = data.intake.status;
+      intake.deadline = data.intake.deadline;
+      intake.statusChangedAt = data.intake.statusChangedAt;
+      return data.intake;
+    });
+  }
+
+  // The stage the client sees on their dashboard, saved when it changes.
+  function stageControl(intake, name, onSaved) {
+    var wrap = el("span", "auto-field");
+    var select = el("select", "stage-select");
+    select.setAttribute("aria-label", "Status for " + name);
+    STAGES.forEach(function (key) {
+      var option = el("option", null, STAGE_LABELS[key]);
+      option.value = key;
+      option.selected = key === intake.status;
+      select.appendChild(option);
+    });
+    var flag = saveFlag();
+    select.addEventListener("change", function () {
+      var previous = intake.status;
+      select.disabled = true;
+      patchIntake(intake, { status: select.value }, flag).then(onSaved, function () {
+        select.value = previous;
+      }).then(function () {
+        select.disabled = false;
+      });
+    });
+    wrap.appendChild(select);
+    wrap.appendChild(flag);
+    return wrap;
+  }
+
+  // The form's deadline, saved when a date is picked; clearing it removes it.
+  function deadlineControl(intake, name, onSaved) {
+    var wrap = el("label", "auto-field deadline-field");
+    wrap.appendChild(el("span", "deadline-label", "Deadline"));
+    var input = el("input", "deadline-input");
+    input.type = "date";
+    input.value = intake.deadline || "";
+    input.setAttribute("aria-label", "Deadline for " + name);
+    var flag = saveFlag();
+    input.addEventListener("change", function () {
+      var previous = intake.deadline || "";
+      if (input.value === previous) return;
+      patchIntake(intake, { deadline: input.value || null }, flag).then(onSaved, function () {
+        input.value = previous;
+      });
+    });
+    wrap.appendChild(input);
+    wrap.appendChild(flag);
+    return wrap;
+  }
 
   // Each form's conversation starts closed, so a long list does not open a
   // socket per form. Forms whose last message is from the client are flagged.
@@ -808,49 +948,60 @@ if (admin) {
     return wrap;
   }
 
-  function load() {
-    // Close the intake list's chats; open consultation chats stay as they are.
-    openChats = openChats.filter(function (chat) {
-      if (!adminList.contains(chat.node)) return true;
-      chat.stop();
-      return false;
-    });
+  // An intake card with Garo's controls: who sent it, status and deadline
+  // (both saved as he changes them), his comments and the conversation.
+  function adminIntakeCard(intake, comments, onSaved) {
+    var client = intake.client || { name: "Deleted account", email: "" };
+    var who = el("div", "intake-client");
+    var nameBox = el("strong");
+    nameBox.appendChild(clientLink(client));
+    who.appendChild(nameBox);
+    if (client.email) who.appendChild(mailLink(client.email));
+    var controls = el("div", "intake-controls");
+    var card;
+    function saved(updated) {
+      var badge = card.querySelector("header .badge");
+      badge.className = "badge " + updated.status;
+      badge.textContent = STAGE_LABELS[updated.status] || updated.status;
+      showDeadline(card, updated.deadline);
+      if (onSaved) onSaved(updated);
+    }
+    controls.appendChild(stageControl(intake, client.name, saved));
+    controls.appendChild(deadlineControl(intake, client.name, saved));
+    who.appendChild(controls);
+    card = intakeCard(intake, who);
+    card.appendChild(commentsSection(comments || [], intake.id));
+    card.appendChild(adminThread(intake, "/intakes/" + intake.id, client.name));
+    return card;
+  }
+
+  function adminConsultationCard(c) {
+    var who = el("div", "intake-client");
+    var client = c.client || { name: "Deleted account", email: "" };
+    var nameBox = el("strong");
+    nameBox.appendChild(clientLink(client));
+    who.appendChild(nameBox);
+    if (client.email) who.appendChild(mailLink(client.email));
+    if (c.answers.phone) {
+      var tel = el("a", null, c.answers.phone);
+      tel.href = "tel:" + c.answers.phone.replace(/[^0-9+]/g, "");
+      who.appendChild(tel);
+    }
+    var card = consultationCard(c, who);
+    card.appendChild(adminThread(c, "/consultations/" + c.id, client.name));
+    return card;
+  }
+
+  // ----- Intake forms -----
+  function loadIntakes() {
+    stopChats(adminList);
     filterButtons.forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.filter === filter)); });
     var query = filter === "all" ? "" : "?status=" + filter;
     return api("/admin/intakes" + query).then(function (data) {
       adminList.textContent = "";
       if (!data.intakes.length) adminList.appendChild(el("li", "empty", "No intake forms here."));
       data.intakes.forEach(function (intake) {
-        var who = el("div", "intake-client");
-        var client = intake.client || { name: "Deleted account", email: "" };
-        who.appendChild(el("strong", null, client.name));
-        if (client.email) {
-          var mail = el("a", null, client.email);
-          mail.href = "mailto:" + client.email;
-          who.appendChild(mail);
-        }
-        // The stage the client sees on their dashboard.
-        var stage = el("select", "stage-select");
-        stage.setAttribute("aria-label", "Status for " + client.name);
-        STAGES.forEach(function (key) {
-          var option = el("option", null, STAGE_LABELS[key]);
-          option.value = key;
-          option.selected = key === intake.status;
-          stage.appendChild(option);
-        });
-        stage.addEventListener("change", function () {
-          stage.disabled = true;
-          api("/admin/intakes/" + intake.id, { method: "PATCH", body: { status: stage.value } }).then(load, function (err) {
-            showError("portal-error", err.message);
-            stage.value = intake.status;
-            stage.disabled = false;
-          });
-        });
-        who.appendChild(stage);
-        var card = intakeCard(intake, who);
-        card.appendChild(commentsSection(intake.comments || [], intake.id));
-        card.appendChild(adminThread(intake, "/intakes/" + intake.id, client.name));
-        adminList.appendChild(card);
+        adminList.appendChild(adminIntakeCard(intake, intake.comments));
       });
     });
   }
@@ -861,22 +1012,7 @@ if (admin) {
       consultList.textContent = "";
       if (!data.consultations.length) consultList.appendChild(el("li", "empty", "No consultation requests yet."));
       data.consultations.forEach(function (c) {
-        var who = el("div", "intake-client");
-        var client = c.client || { name: "Deleted account", email: "" };
-        who.appendChild(el("strong", null, client.name));
-        if (client.email) {
-          var mail = el("a", null, client.email);
-          mail.href = "mailto:" + client.email;
-          who.appendChild(mail);
-        }
-        if (c.answers.phone) {
-          var tel = el("a", null, c.answers.phone);
-          tel.href = "tel:" + c.answers.phone.replace(/[^0-9+]/g, "");
-          who.appendChild(tel);
-        }
-        var card = consultationCard(c, who);
-        card.appendChild(adminThread(c, "/consultations/" + c.id, client.name));
-        consultList.appendChild(card);
+        consultList.appendChild(adminConsultationCard(c));
       });
     });
   }
@@ -884,15 +1020,462 @@ if (admin) {
   filterButtons.forEach(function (b) {
     b.addEventListener("click", function () {
       filter = b.dataset.filter;
-      load().catch(function (err) { showError("portal-error", err.message); });
+      loadIntakes().catch(function (err) { showError("portal-error", err.message); });
     });
   });
+
+  // ----- Sheets (clients, manage, access) -----
+  function cell(content) {
+    var td = el("td");
+    if (content == null || content === "") td.appendChild(el("span", "muted", "None"));
+    else if (typeof content === "string") td.textContent = content;
+    else td.appendChild(content);
+    return td;
+  }
+
+  function emptyRow(body, columns, text) {
+    var tr = el("tr");
+    var td = el("td", "empty-row", text);
+    td.colSpan = columns;
+    tr.appendChild(td);
+    body.appendChild(tr);
+  }
+
+  function statusBadge(intake) {
+    if (!intake) return null;
+    return el("span", "badge " + intake.status, STAGE_LABELS[intake.status] || intake.status);
+  }
+
+  function accountBadge(client) {
+    return el("span", "badge " + (client.blocked ? "blocked" : "active"), client.blocked ? "Blocked" : "Active");
+  }
+
+  function waitingBadge(client) {
+    var waiting = (client.intake && client.intake.messages.lastFrom === "client") ||
+      (client.consultation && client.consultation.messages.lastFrom === "client");
+    return waiting ? el("span", "badge waiting", "Client waiting") : null;
+  }
+
+  // Columns of the clients sheet: label, text for sorting and the CSV, and
+  // what the cell shows.
+  var CLIENT_COLUMNS = [
+    { key: "name", label: "Name", value: function (c) { return c.name; }, show: function (c) { return clientLink(c); } },
+    { key: "email", label: "Email", value: function (c) { return c.email; }, show: function (c) { return mailLink(c.email); } },
+    { key: "createdAt", label: "Joined", value: function (c) { return c.createdAt || ""; }, text: function (c) { return c.createdAt ? formatDate(c.createdAt) : ""; } },
+    { key: "form", label: "Intake form", value: function (c) { return c.intake ? "Yes" : "No"; }, show: function (c) {
+      return c.intake ? clientLink(c, "Open form") : null;
+    } },
+    { key: "taxYear", label: "Tax year", value: function (c) { return c.intake ? String(c.intake.taxYear) : ""; } },
+    { key: "status", label: "Status", value: function (c) { return c.intake ? STAGE_LABELS[c.intake.status] : ""; },
+      order: function (c) { return c.intake ? String(STAGES.indexOf(c.intake.status)) : ""; },
+      show: function (c) { return statusBadge(c.intake); } },
+    { key: "sent", label: "Form sent", value: function (c) { return c.intake ? c.intake.createdAt : ""; }, text: function (c) { return c.intake ? formatDate(c.intake.createdAt) : ""; } },
+    { key: "edited", label: "Last edited", value: function (c) { return c.intake && c.intake.updatedAt || ""; }, text: function (c) { return c.intake && c.intake.updatedAt ? formatDate(c.intake.updatedAt) : ""; } },
+    { key: "deadline", label: "Deadline", value: function (c) { return c.intake && c.intake.deadline || ""; }, text: function (c) { return c.intake ? formatDay(c.intake.deadline) : ""; } },
+    { key: "consultation", label: "Consultation", value: function (c) { return c.consultation ? c.consultation.createdAt : ""; }, text: function (c) { return c.consultation ? formatDate(c.consultation.createdAt) : ""; } },
+    { key: "messages", label: "Messages", value: function (c) { return waitingBadge(c) ? "Client waiting" : ""; }, show: waitingBadge },
+    { key: "account", label: "Account", value: function (c) { return c.blocked ? "Blocked" : "Active"; }, show: accountBadge },
+  ];
+
+  function columnText(col, c) {
+    return col.text ? col.text(c) : col.value(c);
+  }
+
+  function sortedClients(clients) {
+    var col = CLIENT_COLUMNS.filter(function (c) { return c.key === clientSort.key; })[0] || CLIENT_COLUMNS[2];
+    var order = col.order || col.value;
+    return clients.slice().sort(function (a, b) {
+      var x = String(order(a) || "").toLowerCase(), y = String(order(b) || "").toLowerCase();
+      // Blank cells go last whichever way the column is sorted.
+      if (!x !== !y) return x ? -1 : 1;
+      return x < y ? -clientSort.dir : x > y ? clientSort.dir : 0;
+    });
+  }
+
+  function matchesSearch(c) {
+    var q = clientSearch.trim().toLowerCase();
+    return !q || c.name.toLowerCase().indexOf(q) !== -1 || c.email.toLowerCase().indexOf(q) !== -1;
+  }
+
+  var clientsCache = [];
+
+  function renderClientsSheet() {
+    var table = document.getElementById("clients-table");
+    table.textContent = "";
+    var head = el("thead");
+    var tr = el("tr");
+    tr.appendChild(el("th", "row-num", "#"));
+    CLIENT_COLUMNS.forEach(function (col) {
+      var th = el("th");
+      var button = el("button", "sort-button", col.label);
+      button.type = "button";
+      var sorted = clientSort.key === col.key;
+      th.setAttribute("aria-sort", sorted ? (clientSort.dir > 0 ? "ascending" : "descending") : "none");
+      if (sorted) button.appendChild(el("span", "sort-arrow", clientSort.dir > 0 ? " ▲" : " ▼"));
+      button.addEventListener("click", function () {
+        clientSort = { key: col.key, dir: sorted ? -clientSort.dir : 1 };
+        renderClientsSheet();
+      });
+      th.appendChild(button);
+      tr.appendChild(th);
+    });
+    head.appendChild(tr);
+    table.appendChild(head);
+
+    var body = el("tbody");
+    var rows = sortedClients(clientsCache.filter(matchesSearch));
+    rows.forEach(function (c, i) {
+      var row = el("tr");
+      if (c.blocked) row.className = "is-blocked";
+      row.appendChild(el("td", "row-num", String(i + 1)));
+      CLIENT_COLUMNS.forEach(function (col) {
+        row.appendChild(cell(col.show ? col.show(c) : columnText(col, c)));
+      });
+      body.appendChild(row);
+    });
+    if (!rows.length) emptyRow(body, CLIENT_COLUMNS.length + 1, clientsCache.length ? "No clients match your search." : "No client accounts yet.");
+    table.appendChild(body);
+    document.getElementById("clients-count").textContent = rows.length + (rows.length === 1 ? " client" : " clients") +
+      (rows.length !== clientsCache.length ? " of " + clientsCache.length : "");
+  }
+
+  function fetchClients() {
+    return api("/admin/clients").then(function (data) {
+      clientsCache = data.clients;
+      return clientsCache;
+    });
+  }
+
+  document.getElementById("clients-search").addEventListener("input", function (e) {
+    clientSearch = e.target.value;
+    renderClientsSheet();
+  });
+
+  // The sheet as a CSV file that opens in Excel. A cell starting with = + -
+  // or @ gets a leading apostrophe so Excel never runs it as a formula.
+  document.getElementById("clients-csv").addEventListener("click", function () {
+    function csvCell(value) {
+      var text = String(value == null ? "" : value);
+      if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+      return '"' + text.replace(/"/g, '""') + '"';
+    }
+    var lines = [CLIENT_COLUMNS.map(function (col) { return csvCell(col.label); }).join(",")];
+    sortedClients(clientsCache.filter(matchesSearch)).forEach(function (c) {
+      lines.push(CLIENT_COLUMNS.map(function (col) {
+        return csvCell(col.key === "form" ? (c.intake ? "Yes" : "No") : columnText(col, c));
+      }).join(","));
+    });
+    var blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    var link = el("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "818-clients-" + new Date().toISOString().slice(0, 10) + ".csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+  });
+
+  function loadClients() {
+    return fetchClients().then(renderClientsSheet);
+  }
+
+  // ----- Manage intake forms -----
+  var manageButtons = document.querySelectorAll("[data-manage-filter]");
+  manageButtons.forEach(function (b) {
+    b.addEventListener("click", function () {
+      manageFilter = b.dataset.manageFilter;
+      renderManage();
+    });
+  });
+
+  function renderManage() {
+    manageButtons.forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.manageFilter === manageFilter)); });
+    var body = document.querySelector("#manage-table tbody");
+    body.textContent = "";
+    var rows = clientsCache.filter(function (c) {
+      if (!c.intake) return false;
+      if (manageFilter === "all") return true;
+      if (manageFilter === "no-deadline") return !c.intake.deadline;
+      return c.intake.status === manageFilter;
+    });
+    rows.forEach(function (c) {
+      var tr = el("tr");
+      var changed = el("td", null, c.intake.statusChangedAt ? formatDateTime(c.intake.statusChangedAt) : "");
+      function saved(updated) {
+        changed.textContent = updated.statusChangedAt ? formatDateTime(updated.statusChangedAt) : "";
+      }
+      tr.appendChild(cell(clientLink(c)));
+      tr.appendChild(cell(String(c.intake.taxYear)));
+      tr.appendChild(cell(formatDate(c.intake.createdAt) + (c.intake.updatedAt ? ", edited " + formatDate(c.intake.updatedAt) : "")));
+      tr.appendChild(cell(stageControl(c.intake, c.name, saved)));
+      tr.appendChild(cell(deadlineControl(c.intake, c.name, saved)));
+      tr.appendChild(changed);
+      body.appendChild(tr);
+    });
+    if (!rows.length) emptyRow(body, 6, "No intake forms here.");
+  }
+
+  function loadManage() {
+    return fetchClients().then(renderManage);
+  }
+
+  // ----- Delete and block -----
+  function renderAccess() {
+    var body = document.querySelector("#access-table tbody");
+    body.textContent = "";
+    clientsCache.forEach(function (c) {
+      var tr = el("tr");
+      if (c.blocked) tr.className = "is-blocked";
+      var account = cell(accountBadge(c));
+      var actionsCell = el("td");
+      var actions = el("div", "row-actions");
+      actionsCell.appendChild(actions);
+      var flag = saveFlag();
+      var block = el("button", "mini-button", c.blocked ? "Unblock" : "Block");
+      block.type = "button";
+      block.addEventListener("click", function () {
+        var blocking = !c.blocked;
+        if (blocking && !confirm("Block " + c.name + "? They are logged out now and cannot log in until you unblock them.")) return;
+        block.disabled = true;
+        autoSave(flag, api("/admin/clients/" + c.id, { method: "PATCH", body: { blocked: blocking } })).then(function (data) {
+          c.blocked = data.client.blocked;
+          tr.className = c.blocked ? "is-blocked" : "";
+          account.textContent = "";
+          account.appendChild(accountBadge(c));
+          block.textContent = c.blocked ? "Unblock" : "Block";
+        }, function () {}).then(function () {
+          block.disabled = false;
+        });
+      });
+      var remove = el("button", "mini-button danger", "Delete");
+      remove.type = "button";
+      remove.addEventListener("click", function () {
+        var typed = prompt("This permanently deletes " + c.name + "'s account, intake form, consultation, comments and messages. It cannot be undone.\n\nType DELETE to confirm.");
+        if (typed == null) return;
+        if (typed.trim() !== "DELETE") {
+          alert("Nothing was deleted. Type DELETE in capital letters to confirm.");
+          return;
+        }
+        remove.disabled = true;
+        block.disabled = true;
+        autoSave(flag, api("/admin/clients/" + c.id, { method: "DELETE" })).then(function () {
+          clientsCache = clientsCache.filter(function (x) { return x !== c; });
+          tr.remove();
+          if (!clientsCache.length) emptyRow(body, 5, "No client accounts yet.");
+        }, function () {
+          remove.disabled = false;
+          block.disabled = false;
+        });
+      });
+      actions.appendChild(block);
+      actions.appendChild(remove);
+      actions.appendChild(flag);
+      tr.appendChild(cell(clientLink(c)));
+      tr.appendChild(cell(mailLink(c.email)));
+      tr.appendChild(cell(statusBadge(c.intake)));
+      tr.appendChild(account);
+      tr.appendChild(actionsCell);
+      body.appendChild(tr);
+    });
+    if (!clientsCache.length) emptyRow(body, 5, "No client accounts yet.");
+  }
+
+  function loadAccess() {
+    return fetchClients().then(renderAccess);
+  }
+
+  // ----- Calendar -----
+  var EVENT_TYPES = {
+    created: "Form sent",
+    edited: "Form edited",
+    deadline: "Deadline",
+    consult: "Consultation",
+  };
+  var EVENT_SHORT = { created: "Sent", edited: "Edited", deadline: "Deadline", consult: "Consult" };
+
+  function dayKey(date) {
+    return date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
+  }
+
+  // Events by local day: "2026-12-04" -> [{ type, client }].
+  function calendarEvents() {
+    var byDay = {};
+    function add(key, type, client) {
+      (byDay[key] = byDay[key] || []).push({ type: type, client: client });
+    }
+    clientsCache.forEach(function (c) {
+      if (c.intake) {
+        add(dayKey(new Date(c.intake.createdAt)), "created", c);
+        if (c.intake.updatedAt) add(dayKey(new Date(c.intake.updatedAt)), "edited", c);
+        if (c.intake.deadline) add(c.intake.deadline, "deadline", c);
+      }
+      if (c.consultation) add(dayKey(new Date(c.consultation.createdAt)), "consult", c);
+    });
+    var order = Object.keys(EVENT_TYPES);
+    Object.keys(byDay).forEach(function (key) {
+      byDay[key].sort(function (a, b) { return order.indexOf(a.type) - order.indexOf(b.type); });
+    });
+    return byDay;
+  }
+
+  function renderCalendar() {
+    document.getElementById("cal-month").textContent = calMonth.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+    var grid = document.getElementById("cal-grid");
+    grid.textContent = "";
+    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].forEach(function (d) {
+      grid.appendChild(el("div", "cal-weekday", d));
+    });
+    var events = calendarEvents();
+    var today = dayKey(new Date());
+    var start = new Date(calMonth.getFullYear(), calMonth.getMonth(), 1 - calMonth.getDay());
+    var count = 0;
+    for (var i = 0; i < 42; i++) {
+      var day = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      // Stop after the week that holds the last day of the month.
+      if (i % 7 === 0 && i > 0 && day.getMonth() !== calMonth.getMonth()) break;
+      var key = dayKey(day);
+      var list = events[key] || [];
+      var inMonth = day.getMonth() === calMonth.getMonth();
+      var box = el("div", "cal-day" + (inMonth ? "" : " outside") + (key === today ? " today" : "") + (list.length ? "" : " no-events"));
+      var num = el("span", "cal-num");
+      num.appendChild(el("span", "cal-short", String(day.getDate())));
+      num.appendChild(el("span", "cal-long", day.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })));
+      box.appendChild(num);
+      list.forEach(function (event) {
+        var link = el("a", "cal-event " + event.type);
+        link.href = "#client/" + event.client.id;
+        link.appendChild(el("span", "cal-type", EVENT_SHORT[event.type]));
+        link.appendChild(el("span", "cal-name", event.client.name));
+        link.title = EVENT_TYPES[event.type] + ": " + event.client.name + " (" + event.client.email + ")";
+        box.appendChild(link);
+        if (inMonth) count++;
+      });
+      grid.appendChild(box);
+    }
+    var summary = document.getElementById("cal-summary");
+    summary.textContent = count ? count + (count === 1 ? " event" : " events") + " this month." : "Nothing this month.";
+  }
+
+  function moveMonth(step) {
+    calMonth = step === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1)
+      : new Date(calMonth.getFullYear(), calMonth.getMonth() + step, 1);
+    renderCalendar();
+  }
+  document.getElementById("cal-prev").addEventListener("click", function () { moveMonth(-1); });
+  document.getElementById("cal-next").addEventListener("click", function () { moveMonth(1); });
+  document.getElementById("cal-today").addEventListener("click", function () { moveMonth(0); });
+
+  function loadCalendar() {
+    return fetchClients().then(renderCalendar);
+  }
+
+  // ----- One client's portal -----
+  var TRACKER_LABELS = ["Take the form", "Received by Garo", "Garo answers", "Final solution"];
+
+  function statusTracker(status) {
+    var list = el("ol", "status-steps");
+    list.setAttribute("aria-label", "Intake progress");
+    var progress = status ? STAGES.indexOf(status) + 1 : 0;
+    TRACKER_LABELS.forEach(function (label, i) {
+      var step = el("li", i < progress ? "done" : i === progress ? "current" : "");
+      if (i === progress) step.setAttribute("aria-current", "step");
+      var dot = el("span", "step-dot");
+      dot.setAttribute("aria-hidden", "true");
+      step.appendChild(dot);
+      step.appendChild(el("span", "step-label", label));
+      list.appendChild(step);
+    });
+    return list;
+  }
+
+  function loadClient(id, current) {
+    var box = document.getElementById("client-view");
+    box.textContent = "";
+    box.appendChild(el("p", "muted", "Loading..."));
+    return api("/admin/clients/" + id).then(function (data) {
+      if (current !== routeId) return;
+      var c = data.client;
+      document.getElementById("view-title").textContent = c.name;
+      box.textContent = "";
+
+      var info = el("div", "client-info");
+      info.appendChild(mailLink(c.email));
+      if (c.createdAt) info.appendChild(el("span", null, "Joined " + formatDate(c.createdAt)));
+      info.appendChild(accountBadge(c));
+      var manage = el("a", "client-link", "Block or delete");
+      manage.href = "#access";
+      info.appendChild(manage);
+      box.appendChild(info);
+      box.appendChild(el("p", "comments-hint", "This is " + c.name + "'s portal as they see it on their dashboard, with your controls added. Changes save as you make them."));
+
+      var tracker = statusTracker(data.intake && data.intake.status);
+      box.appendChild(tracker);
+
+      box.appendChild(el("h2", null, "Intake form"));
+      var intakes = el("ul", "intake-list");
+      if (data.intake) {
+        intakes.appendChild(adminIntakeCard(data.intake, data.comments, function (updated) {
+          var next = statusTracker(updated.status);
+          tracker.replaceWith(next);
+          tracker = next;
+        }));
+      } else {
+        intakes.appendChild(el("li", "empty", c.name + " has not sent an intake form yet."));
+      }
+      box.appendChild(intakes);
+
+      box.appendChild(el("h2", null, "Free consultation"));
+      var consults = el("ul", "intake-list");
+      if (data.consultation) consults.appendChild(adminConsultationCard(data.consultation));
+      else consults.appendChild(el("li", "empty", "No free consultation request."));
+      box.appendChild(consults);
+    }, function (err) {
+      if (current !== routeId) return;
+      box.textContent = "";
+      throw err;
+    });
+  }
+
+  // ----- Sidebar routing -----
+  var LOADERS = {
+    intakes: function () { return Promise.all([loadIntakes(), loadConsultations()]); },
+    clients: loadClients,
+    manage: loadManage,
+    access: loadAccess,
+    calendar: loadCalendar,
+    client: loadClient,
+  };
+
+  function route() {
+    var hash = location.hash.replace(/^#/, "");
+    var match = /^client\/([a-f0-9]{24})$/.exec(hash);
+    var view = match ? "client" : (VIEWS[hash] && hash !== "client" ? hash : "intakes");
+    var current = ++routeId;
+    stopChats();
+    showError("portal-error", "");
+    document.querySelectorAll(".admin-view").forEach(function (section) {
+      section.hidden = section.id !== "view-" + view;
+    });
+    document.querySelectorAll(".admin-sidebar a").forEach(function (a) {
+      if (a.dataset.view === (view === "client" ? "clients" : view)) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    });
+    document.getElementById("view-title").textContent = VIEWS[view];
+    document.title = VIEWS[view] + " | 818 Accounting Serve";
+    LOADERS[view](match && match[1], current).catch(function (err) {
+      if (current === routeId) showError("portal-error", err.message);
+    });
+  }
 
   requireLogin("admin").then(function (user) {
     watchIdle();
     document.getElementById("user-name").textContent = user.name;
     admin.hidden = false;
-    return Promise.all([load(), loadConsultations()]);
+    window.addEventListener("hashchange", function () {
+      route();
+      admin.scrollIntoView({ block: "start" });
+    });
+    route();
   }).catch(function (err) {
     showError("portal-error", err.message);
   });
