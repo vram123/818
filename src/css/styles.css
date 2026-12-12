@@ -1163,3 +1163,23 @@ body.chat-locked { overflow: hidden; }
 .task .link-button { font-size: 13px; padding: 0; }
 .portal .task-group { font-size: 14px; font-weight: 800; margin: 10px 0 4px; }
 .task-group.overdue { color: var(--error); }
+
+/* Document checklists */
+.doc-list { list-style: none; display: grid; gap: 8px; margin: 10px 0 14px; }
+.doc-list .empty { color: var(--muted); font-size: 15px; }
+.doc { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; }
+.doc-main { display: grid; gap: 2px; }
+.doc-main .client-link { font-size: 13px; font-weight: 600; }
+.doc-meta { display: flex; align-items: center; gap: 8px; justify-self: end; }
+.doc .row-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.doc .link-button { font-size: 13px; padding: 0; }
+.doc.doc-uploaded { border-color: var(--blue-300); background: var(--blue-100); }
+.doc.doc-accepted { background: #f4faf7; }
+.doc.doc-rejected { border-color: #f3c1bc; }
+.badge.doc-status.accepted { background: #e7f4ee; color: var(--done); }
+.badge.doc-status.uploaded { background: var(--blue-700); color: var(--white); }
+.badge.doc-status.rejected { background: #fdecea; color: var(--error); }
+.doc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+.confirm-dialog textarea { width: 100%; margin-bottom: 16px; }
+.my-docs header .pill { margin-left: auto; }
+.my-docs + .my-docs { margin-top: 12px; }

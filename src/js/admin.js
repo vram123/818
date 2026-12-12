@@ -1839,6 +1839,342 @@
     if (!any) p.appendChild(el("p", "muted", "No open tasks. Add tasks on a case or a client's file."));
   });
 
+  // ---------- Document checklists ----------
+  var DOC_LABELS = { requested: "Requested", uploaded: "Client sent it", accepted: "Accepted", rejected: "Sent back" };
+
+  // One request with Garo's actions. onChange(result) runs after a save.
+  function docRow(d, onChange, showCase) {
+    var li = el("li", "doc doc-" + d.status);
+    var main = el("div", "doc-main");
+    var title = el("strong", null, d.label + (d.required ? "" : " (optional)"));
+    main.appendChild(title);
+    if (showCase) {
+      var where = el("a", "client-link", d.clientName + ", " + d.caseTitle);
+      where.href = "#case/" + d.caseId;
+      main.appendChild(where);
+    }
+    if (d.description) main.appendChild(el("small", "muted", d.description));
+    if (d.status === "rejected" && d.rejectionReason) main.appendChild(el("small", "overdue", "Sent back: " + d.rejectionReason));
+    li.appendChild(main);
+    var meta = el("div", "doc-meta");
+    meta.appendChild(el("span", "badge doc-status " + d.status, DOC_LABELS[d.status]));
+    if (d.dueDate) meta.appendChild(el("small", d.status !== "accepted" && d.dueDate < dayKey(new Date()) ? "overdue" : "muted", "due " + formatDay(d.dueDate)));
+    li.appendChild(meta);
+    var actions = el("div", "row-actions");
+    var flag = saveFlag();
+    function patch(body) {
+      return autoSave(flag, api("/admin/documents/" + d.id, { method: "PATCH", body: body })).then(function (res) {
+        var next = docRow(Object.assign({}, d, res.document), onChange, showCase);
+        li.replaceWith(next);
+        if (onChange) onChange(res);
+      }, function () {});
+    }
+    if (d.status === "uploaded" || d.status === "requested" || d.status === "rejected") {
+      var accept = el("button", "mini-button", "Accept");
+      accept.type = "button";
+      accept.addEventListener("click", function () { patch({ status: "accepted" }); });
+      actions.appendChild(accept);
+    }
+    if (d.status === "uploaded" || d.status === "accepted") {
+      var reject = el("button", "mini-button", "Send back");
+      reject.type = "button";
+      reject.addEventListener("click", function () {
+        reasonDialog(d.label).then(function (reason) {
+          if (reason) patch({ status: "rejected", rejectionReason: reason });
+        });
+      });
+      actions.appendChild(reject);
+    }
+    var remove = el("button", "link-button", "Remove");
+    remove.type = "button";
+    remove.addEventListener("click", function () {
+      confirmDialog("Remove " + d.label + "?", "It comes off the client's checklist.", { confirm: "Remove" }).then(function (yes) {
+        if (!yes) return;
+        autoSave(flag, api("/admin/documents/" + d.id, { method: "DELETE" })).then(function () {
+          li.remove();
+          if (onChange) onChange(null);
+        }, function () {});
+      });
+    });
+    actions.appendChild(remove);
+    actions.appendChild(flag);
+    li.appendChild(actions);
+    return li;
+  }
+
+  // Asks why a document goes back; resolves with the reason or null.
+  function reasonDialog(label) {
+    return new Promise(function (resolve) {
+      var dialog = el("dialog", "confirm-dialog");
+      var form = el("form");
+      form.appendChild(el("h2", null, "Send back " + label + "?"));
+      form.appendChild(el("p", null, "The client sees your reason in your conversation and is asked to send it again. Do not include Social Security or account numbers."));
+      var area = el("textarea", "text-input template-body");
+      area.required = true;
+      area.maxLength = 500;
+      area.setAttribute("aria-label", "Reason");
+      area.placeholder = "For example: the second page is missing.";
+      form.appendChild(area);
+      var actions = el("div", "row-actions");
+      var cancel = el("button", "mini-button", "Cancel");
+      cancel.type = "button";
+      var ok = el("button", "pill", "Send back");
+      ok.type = "submit";
+      actions.appendChild(cancel);
+      actions.appendChild(ok);
+      form.appendChild(actions);
+      dialog.appendChild(form);
+      document.body.appendChild(dialog);
+      function done(v) { dialog.close(); dialog.remove(); resolve(v); }
+      cancel.addEventListener("click", function () { done(null); });
+      dialog.addEventListener("cancel", function () { done(null); });
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        if (area.value.trim()) done(area.value.trim());
+      });
+      dialog.showModal();
+      area.focus();
+    });
+  }
+
+  function docsPanel(c, documents, prompt) {
+    var box = el("div", "docs-panel");
+    if (!c.uploadLink) box.appendChild(el("p", "notice warning", "Set an upload link above so the client knows where to send documents. This portal does not store files."));
+    var list = el("ul", "doc-list");
+    function refreshEmpty() {
+      var e = list.querySelector(".empty");
+      if (list.querySelector(".doc")) { if (e) e.remove(); }
+      else if (!e) list.appendChild(el("li", "empty", "No documents requested yet. Add one below or apply a checklist."));
+    }
+    function onChange(res) {
+      refreshEmpty();
+      if (res && res.allRequiredAccepted && c.status === "docs_needed" && prompt) {
+        prompt.hidden = false;
+        prompt.textContent = "";
+        prompt.appendChild(el("strong", null, "All required documents are accepted. "));
+        var move = el("button", "mini-button", "Move to In progress");
+        move.type = "button";
+        move.addEventListener("click", function () {
+          move.disabled = true;
+          api("/admin/cases/" + c.id, { method: "PATCH", body: { status: "in_progress" } }).then(function () { route(); }, function (err) {
+            prompt.appendChild(el("span", "portal-error", " " + err.message));
+          });
+        });
+        prompt.appendChild(move);
+        prompt.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    }
+    documents.forEach(function (d) { list.appendChild(docRow(d, onChange)); });
+    refreshEmpty();
+    box.appendChild(list);
+
+    var tools = el("div", "doc-tools");
+    var flag = saveFlag();
+    var apply = el("select", "tool-select");
+    apply.setAttribute("aria-label", "Apply a checklist");
+    apply.appendChild(el("option", null, "Apply a checklist..."));
+    api("/admin/checklists").then(function (data) {
+      data.checklists.forEach(function (t) {
+        var o = el("option", null, t.name + " (" + t.items.length + ")");
+        o.value = t.id;
+        apply.appendChild(o);
+      });
+      if (!data.checklists.length) apply.firstChild.textContent = "No checklists yet (add them in Settings)";
+    }, function () {});
+    apply.addEventListener("change", function () {
+      var id = apply.value;
+      apply.selectedIndex = 0;
+      if (!id) return;
+      autoSave(flag, api("/admin/cases/" + c.id + "/checklists/" + id, { method: "POST", body: {} })).then(function (res) {
+        list.textContent = "";
+        res.documents.forEach(function (d) { list.appendChild(docRow(d, onChange)); });
+        refreshEmpty();
+      }, function () {});
+    });
+    tools.appendChild(apply);
+    var remind = el("button", "mini-button", "Send a reminder");
+    remind.type = "button";
+    remind.addEventListener("click", function () {
+      confirmDialog("Remind " + (c.client ? c.client.name : "the client") + "?", "This posts a message listing the documents still missing, and emails them that they have a new message.", { confirm: "Send reminder" }).then(function (yes) {
+        if (!yes) return;
+        autoSave(flag, api("/admin/cases/" + c.id + "/remind", { method: "POST", body: {} })).catch(function () {});
+      });
+    });
+    tools.appendChild(remind);
+    tools.appendChild(flag);
+    box.appendChild(tools);
+
+    var form = el("form", "form inline-form");
+    var label = el("input");
+    label.required = true;
+    label.maxLength = 120;
+    label.placeholder = "For example: 2025 W-2 from employer";
+    var desc = el("input");
+    desc.maxLength = 500;
+    desc.placeholder = "Optional";
+    var due = el("input");
+    due.type = "date";
+    var req = el("input");
+    req.type = "checkbox";
+    req.checked = true;
+    form.appendChild(fieldWrap("Document", label));
+    form.appendChild(fieldWrap("Details", desc));
+    form.appendChild(fieldWrap("Due", due));
+    var reqLabel = el("label", "tool-check");
+    reqLabel.appendChild(req);
+    reqLabel.appendChild(el("span", null, "Required"));
+    form.appendChild(reqLabel);
+    var add = el("button", "pill", "Request document");
+    add.type = "submit";
+    form.appendChild(add);
+    var error = el("p", "portal-error");
+    error.setAttribute("role", "alert");
+    form.appendChild(error);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      add.disabled = true;
+      error.textContent = "";
+      api("/admin/cases/" + c.id + "/documents", { method: "POST", body: { label: label.value, description: desc.value, dueDate: due.value || null, required: req.checked } }).then(function (res) {
+        list.appendChild(docRow(res.document, onChange));
+        refreshEmpty();
+        form.reset();
+        req.checked = true;
+      }, function (err) { error.textContent = err.message; }).then(function () { add.disabled = false; });
+    });
+    box.appendChild(form);
+    return box;
+  }
+
+  // On the case page, before notes.
+  CASE_SECTIONS.unshift(function (box, data, c, prompt) {
+    box.appendChild(el("h2", null, "Documents"));
+    box.appendChild(el("p", "comments-hint", "The client sees this checklist on their portal, sends files through your upload link, and marks each one as sent."));
+    box.appendChild(docsPanel(c, data.documents || [], prompt));
+  });
+
+  CLIENT_TABS.splice(2, 0, { key: "documents", label: "Documents", render: function (box, data) {
+    var byCase = {};
+    (data.documents || []).forEach(function (d) { (byCase[d.caseId] = byCase[d.caseId] || []).push(d); });
+    var any = false;
+    data.cases.forEach(function (k) {
+      if (!byCase[k.id]) return;
+      any = true;
+      var h = el("h3");
+      h.appendChild(caseLink(k));
+      box.appendChild(h);
+      var list = el("ul", "doc-list");
+      byCase[k.id].forEach(function (d) { list.appendChild(docRow(d)); });
+      box.appendChild(list);
+    });
+    if (!any) box.appendChild(emptyState("No documents requested from this client yet. Open one of their cases to request documents or apply a checklist."));
+  } });
+
+  function loadDocuments(arg, current) {
+    var box = document.getElementById("documents-body");
+    loading(box);
+    return api("/admin/documents").then(function (data) {
+      if (current !== routeId) return;
+      box.textContent = "";
+      box.appendChild(el("h2", null, "Waiting for your review (" + data.toReview.length + ")"));
+      var review = el("ul", "doc-list");
+      data.toReview.forEach(function (d) { review.appendChild(docRow(d, null, true)); });
+      if (!data.toReview.length) review.appendChild(el("li", "empty", "Nothing to review. Documents clients mark as sent show up here."));
+      box.appendChild(review);
+      box.appendChild(el("h2", null, "Still missing (" + data.missing.length + ")"));
+      var missing = el("ul", "doc-list");
+      data.missing.forEach(function (d) { missing.appendChild(docRow(d, null, true)); });
+      if (!data.missing.length) missing.appendChild(el("li", "empty", "Nothing missing. Request documents from a case page."));
+      box.appendChild(missing);
+    });
+  }
+
+  // Settings: checklist templates. Items are one per line; "(optional)" at
+  // the end of a line makes that document optional.
+  function itemsToText(items) {
+    return items.map(function (i) { return i.label + (i.required ? "" : " (optional)"); }).join("\n");
+  }
+  function textToItems(text, old) {
+    var byLabel = {};
+    (old || []).forEach(function (i) { byLabel[i.label.toLowerCase()] = i; });
+    return text.split("\n").map(function (line) { return line.trim(); }).filter(Boolean).map(function (line) {
+      var optional = /\(optional\)\s*$/i.test(line);
+      var label = line.replace(/\s*\(optional\)\s*$/i, "");
+      var before = byLabel[label.toLowerCase()];
+      return { label: label, description: before ? before.description : "", required: !optional };
+    });
+  }
+
+  SETTINGS_SECTIONS.push({ order: 20, render: function (box) {
+    var section = settingsSection("Document checklists", "Apply one to a case to request all its documents at once. One document per line; add (optional) at the end of a line for documents that are not required.");
+    box.appendChild(section);
+    var list = el("ul", "template-list");
+    section.appendChild(list);
+    function editor(t) {
+      var item = el("li", "template-item");
+      var name = el("input", "text-input");
+      name.value = t.name;
+      name.maxLength = 100;
+      var nFlag = saveFlag();
+      name.addEventListener("change", function () {
+        autoSave(nFlag, api("/admin/checklists/" + t.id, { method: "PATCH", body: { name: name.value } })).then(function (d) { Object.assign(t, d.checklist); }, function () { name.value = t.name; });
+      });
+      item.appendChild(fieldWrap("Name", name, nFlag));
+      var area = el("textarea", "text-input template-body");
+      area.value = itemsToText(t.items);
+      var iFlag = saveFlag();
+      area.addEventListener("change", function () {
+        autoSave(iFlag, api("/admin/checklists/" + t.id, { method: "PATCH", body: { items: textToItems(area.value, t.items) } })).then(function (d) { Object.assign(t, d.checklist); }, function () { area.value = itemsToText(t.items); });
+      });
+      item.appendChild(fieldWrap("Documents", area, iFlag));
+      var remove = el("button", "mini-button danger", "Delete");
+      remove.type = "button";
+      var dFlag = saveFlag();
+      remove.addEventListener("click", function () {
+        confirmDialog("Delete the " + t.name + " checklist?", "Cases it was applied to keep their documents.", { confirm: "Delete", danger: true }).then(function (yes) {
+          if (!yes) return;
+          autoSave(dFlag, api("/admin/checklists/" + t.id, { method: "DELETE" })).then(function () { item.remove(); }, function () {});
+        });
+      });
+      var actions = el("div", "row-actions");
+      actions.appendChild(remove);
+      actions.appendChild(dFlag);
+      item.appendChild(actions);
+      return item;
+    }
+    var form = el("form", "form inline-form");
+    var name = el("input");
+    name.required = true;
+    name.maxLength = 100;
+    var area = el("textarea");
+    area.required = true;
+    area.placeholder = "W-2 from each employer\nLast year's tax return\n1098 mortgage interest statement (optional)";
+    form.appendChild(fieldWrap("Name", name));
+    form.appendChild(fieldWrap("Documents", area));
+    var add = el("button", "pill", "Add checklist");
+    add.type = "submit";
+    form.appendChild(add);
+    var error = el("p", "portal-error");
+    error.setAttribute("role", "alert");
+    form.appendChild(error);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      add.disabled = true;
+      error.textContent = "";
+      api("/admin/checklists", { method: "POST", body: { name: name.value, items: textToItems(area.value) } }).then(function (d) {
+        var e2 = list.querySelector(".empty");
+        if (e2) e2.remove();
+        list.appendChild(editor(d.checklist));
+        form.reset();
+      }, function (err) { error.textContent = err.message; }).then(function () { add.disabled = false; });
+    });
+    section.appendChild(el("h3", null, "New checklist"));
+    section.appendChild(form);
+    return api("/admin/checklists").then(function (data) {
+      data.checklists.forEach(function (t) { list.appendChild(editor(t)); });
+      if (!data.checklists.length) list.appendChild(el("li", "empty", "No checklists yet. Add one below."));
+    });
+  } });
+
   // ---------- Routing ----------
   var VIEWS = {
     dashboard: { title: "Dashboard", nav: "dashboard", load: loadDashboard },
@@ -1848,6 +2184,7 @@
     clients: { title: "Clients", nav: "clients", load: loadClients },
     client: { title: "Client", nav: "clients", load: loadClient, needsId: true },
     calendar: { title: "Calendar", nav: "calendar", load: loadCalendar },
+    documents: { title: "Documents", nav: "documents", load: loadDocuments },
     settings: { title: "Settings", nav: "settings", load: loadSettings },
   };
   var DEFAULT_VIEW = "dashboard";

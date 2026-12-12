@@ -16,6 +16,7 @@ import { threadFor, sideOf, publicMessage, room, postMessage, threadSummary } fr
 import { publicIntake, publicConsultation, publicComment } from "./public.js";
 import { routes as clientRoutes } from "./clients.js";
 import { routes as noteRoutes } from "./notes.js";
+import { routes as checklistRoutes } from "./checklist.js";
 
 // Failed logins allowed per email and per IP address (and signups per IP)
 // in a LOGIN_WINDOW_MINUTES window. The window starts at the first attempt.
@@ -439,6 +440,7 @@ const ROUTES = [
   ...inboxRoutes,
   ...clientRoutes,
   ...noteRoutes,
+  ...checklistRoutes,
 ];
 
 // GET /intakes/:id/live or /consultations/:id/live with Upgrade: websocket.

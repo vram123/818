@@ -18,8 +18,9 @@ import { MongoClient } from "mongodb";
 import { ensureIndexes } from "../src/db.js";
 import testFlags from "../migrations/001-test-flags.mjs";
 import casesBackfill from "../migrations/002-cases-backfill.mjs";
+import checklistTemplates from "../migrations/003-checklist-templates.mjs";
 
-export const MIGRATIONS = [testFlags, casesBackfill];
+export const MIGRATIONS = [testFlags, casesBackfill, checklistTemplates];
 
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "::1"];
 

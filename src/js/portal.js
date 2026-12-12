@@ -695,8 +695,89 @@ if (dashboard) {
     document.getElementById("consult-list").appendChild(card);
     document.getElementById("consult-section").hidden = false;
     chat.start();
+  }).then(function () {
+    return api("/my/cases");
+  }).then(function (data) {
+    showMyDocuments(data.cases);
+    // Requests Garo opened himself have their own conversation here.
+    var others = data.cases.filter(function (c) { return c.source === "manual"; });
+    var list = document.getElementById("case-list");
+    others.forEach(function (c) {
+      var card = el("li", "intake-item");
+      var head = el("header");
+      head.appendChild(el("strong", null, c.title));
+      card.appendChild(head);
+      var chat = messagesSection(c.thread, "client", "Garo", c.title);
+      card.appendChild(chat.node);
+      list.appendChild(card);
+      chat.start();
+    });
+    document.getElementById("cases-section").hidden = !others.length;
   }).catch(function (err) {
     showError("portal-error", err.message);
+  });
+}
+
+// The document checklist Garo set on the client's cases: what is needed,
+// the upload link, and a button to say each one was sent.
+var CLIENT_DOC_LABELS = { requested: "Needed", uploaded: "Sent, Garo is reviewing", accepted: "Accepted", rejected: "Please send again" };
+
+function showMyDocuments(cases) {
+  var box = document.getElementById("docs-list");
+  if (!box) return;
+  box.textContent = "";
+  var withDocs = cases.filter(function (c) { return c.documents && c.documents.length; });
+  document.getElementById("docs-section").hidden = !withDocs.length;
+  withDocs.forEach(function (c) {
+    var card = el("div", "intake-item my-docs");
+    var head = el("header");
+    head.appendChild(el("strong", null, c.title));
+    if (c.uploadLink) {
+      var link = el("a", "pill", "Open the secure upload page");
+      link.href = c.uploadLink;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      head.appendChild(link);
+    }
+    card.appendChild(head);
+    if (!c.uploadLink) card.appendChild(el("p", "comments-hint", "Garo will send you a secure link for uploading these."));
+    var list = el("ul", "doc-list");
+    c.documents.forEach(function (d) {
+      var li = el("li", "doc doc-" + d.status);
+      var main = el("div", "doc-main");
+      main.appendChild(el("strong", null, d.label + (d.required ? "" : " (optional)")));
+      if (d.description) main.appendChild(el("small", "muted", d.description));
+      if (d.rejectionReason) main.appendChild(el("small", "overdue", "Garo: " + d.rejectionReason));
+      li.appendChild(main);
+      var meta = el("div", "doc-meta");
+      meta.appendChild(el("span", "badge doc-status " + d.status, CLIENT_DOC_LABELS[d.status]));
+      if (d.dueDate && d.status !== "accepted") meta.appendChild(el("small", "muted", "due " + formatDay(d.dueDate)));
+      li.appendChild(meta);
+      if (d.status === "requested" || d.status === "rejected") {
+        var actions = el("div", "row-actions");
+        var sent = el("button", "mini-button", "I sent this");
+        sent.type = "button";
+        sent.setAttribute("aria-label", "I sent " + d.label);
+        var error = el("span", "portal-error");
+        error.setAttribute("role", "alert");
+        sent.addEventListener("click", function () {
+          sent.disabled = true;
+          error.textContent = "";
+          api("/documents/" + d.id + "/sent", { method: "POST", body: {} }).then(function () {
+            return api("/my/cases").then(function (data) { showMyDocuments(data.cases); });
+          }, function (err) {
+            error.textContent = err.message;
+            sent.disabled = false;
+          });
+        });
+        actions.appendChild(sent);
+        actions.appendChild(error);
+        li.appendChild(actions);
+      }
+      list.appendChild(li);
+    });
+    card.appendChild(list);
+    box.appendChild(card);
   });
 }
 
