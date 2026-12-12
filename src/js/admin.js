@@ -1052,15 +1052,348 @@
     });
   }
 
+  // ---------- Inbox ----------
+  var inboxState = { filter: "", q: "" };
+  var cleanups = [];
+  var templatesCache = null;
+
+  function refreshUnread() {
+    var badge = document.getElementById("inbox-badge");
+    if (!badge) return;
+    api("/admin/inbox/unread?passive=1").then(function (data) {
+      badge.textContent = data.unread ? String(data.unread) : "";
+      badge.hidden = !data.unread;
+      badge.setAttribute("aria-label", data.unread + " unread");
+    }, function () {});
+  }
+
+  function fetchTemplates() {
+    if (templatesCache) return Promise.resolve(templatesCache);
+    return api("/admin/templates").then(function (data) {
+      templatesCache = data.templates;
+      return templatesCache;
+    });
+  }
+
+  // Template text with its placeholders filled in for this case.
+  function fillTemplate(body, c) {
+    var name = c.client ? c.client.name : "";
+    var values = {
+      first_name: name.split(" ")[0] || "",
+      name: name,
+      tax_year: c.taxYear ? String(c.taxYear) : "",
+      case_title: c.title || "",
+    };
+    return body.replace(/\{\{\s*([a-z_]+)\s*\}\}/g, function (m, key) { return key in values ? values[key] : m; });
+  }
+
+  // A "Insert a reply template" picker for a conversation's composer.
+  function templatePicker(c, chat) {
+    var wrap = el("div", "template-picker");
+    var select = el("select", "tool-select");
+    select.setAttribute("aria-label", "Insert a reply template");
+    select.appendChild(el("option", null, "Insert a reply template..."));
+    wrap.appendChild(select);
+    var manage = el("a", "client-link", "Manage templates");
+    manage.href = "#settings";
+    wrap.appendChild(manage);
+    fetchTemplates().then(function (list) {
+      if (!list.length) select.firstChild.textContent = "No templates yet";
+      list.forEach(function (t, i) {
+        var o = el("option", null, (t.category ? t.category + ": " : "") + t.name);
+        o.value = String(i);
+        select.appendChild(o);
+      });
+    }, function () {});
+    select.addEventListener("change", function () {
+      var t = templatesCache && templatesCache[Number(select.value)];
+      select.selectedIndex = 0;
+      if (!t) return;
+      var area = chat.textarea;
+      var text = fillTemplate(t.body, c);
+      var start = area.selectionStart, end = area.selectionEnd;
+      area.value = area.value.slice(0, start) + text + area.value.slice(end);
+      area.focus();
+      area.setSelectionRange(start + text.length, start + text.length);
+    });
+    return wrap;
+  }
+
+  function loadInbox(caseId, current) {
+    var box = document.getElementById("inbox-body");
+    var selected = null;
+
+    function listUrl() {
+      return "/admin/inbox" + query({ filter: inboxState.filter, q: inboxState.q.trim() });
+    }
+
+    box.textContent = "";
+    var layout = el("div", "inbox");
+    var listPane = el("section", "inbox-list");
+    listPane.setAttribute("aria-label", "Conversations");
+    var threadPane = el("section", "inbox-thread");
+    threadPane.setAttribute("aria-label", "Conversation");
+    var sidePane = el("aside", "inbox-side");
+    sidePane.setAttribute("aria-label", "Case summary");
+    layout.appendChild(listPane);
+    layout.appendChild(threadPane);
+    layout.appendChild(sidePane);
+    box.appendChild(layout);
+
+    var filters = el("div", "filters");
+    filters.setAttribute("role", "group");
+    filters.setAttribute("aria-label", "Show conversations");
+    [["", "All"], ["unread", "Unread"], ["waiting", "Waiting on me"]].forEach(function (f) {
+      var b = el("button", null, f[1]);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(inboxState.filter === f[0]));
+      b.addEventListener("click", function () {
+        inboxState.filter = f[0];
+        filters.querySelectorAll("button").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+        refreshList();
+      });
+      filters.appendChild(b);
+    });
+    listPane.appendChild(filters);
+    var search = el("input");
+    search.type = "search";
+    search.placeholder = "Search clients and messages";
+    search.setAttribute("aria-label", "Search conversations");
+    search.value = inboxState.q;
+    var searchTimer = null;
+    search.addEventListener("input", function () {
+      inboxState.q = search.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(refreshList, 300);
+    });
+    listPane.appendChild(search);
+    var items = el("ul", "conversation-list");
+    listPane.appendChild(items);
+
+    function renderList(list) {
+      items.textContent = "";
+      list.forEach(function (c) {
+        var li = el("li");
+        var a = el("a", "conversation" + (c.unread ? " unread" : "") + (c.id === caseId ? " active" : ""));
+        a.href = "#inbox/" + c.id;
+        if (c.id === caseId) a.setAttribute("aria-current", "true");
+        var top = el("span", "conversation-top");
+        top.appendChild(el("strong", null, c.client ? c.client.name : "Deleted account"));
+        top.appendChild(el("small", "muted", ageText(c.last.at)));
+        a.appendChild(top);
+        a.appendChild(el("span", "conversation-title", c.title));
+        a.appendChild(el("span", "conversation-snippet", (c.last.from === "garo" ? "You: " : "") + c.last.snippet));
+        var badges = el("span", "case-badges");
+        if (c.unread) badges.appendChild(el("span", "badge unread", c.unread + " unread"));
+        if (c.clientWaiting) badges.appendChild(el("span", "badge waiting", "Client waiting"));
+        if (badges.childNodes.length) a.appendChild(badges);
+        li.appendChild(a);
+        items.appendChild(li);
+      });
+      if (!list.length) {
+        items.appendChild(el("li", "empty", inboxState.filter || inboxState.q
+          ? "No conversations match. Try All or clear the search."
+          : "No conversations yet. When a client messages you, or you message them from a case, it shows here."));
+      }
+    }
+
+    function refreshList(passive) {
+      return api(listUrl() + (passive ? (listUrl().indexOf("?") === -1 ? "?" : "&") + "passive=1" : "")).then(function (data) {
+        if (current !== routeId) return;
+        renderList(data.conversations);
+        if (!selected && caseId) {
+          selected = data.conversations.filter(function (c) { return c.id === caseId; })[0] || null;
+          showConversation();
+        }
+        refreshUnread();
+      });
+    }
+
+    function showConversation() {
+      threadPane.textContent = "";
+      sidePane.textContent = "";
+      if (!caseId) {
+        threadPane.appendChild(emptyState("Pick a conversation on the left to read and answer it."));
+        return;
+      }
+      var load = selected ? Promise.resolve({ case: selected }) : api("/admin/cases/" + caseId);
+      load.then(function (data) {
+        if (current !== routeId) return;
+        var c = data.case;
+        var head = el("div", "inbox-thread-head");
+        head.appendChild(el("h2", null, c.client ? c.client.name : "Deleted account"));
+        head.appendChild(caseLink(c));
+        threadPane.appendChild(head);
+        var chat = openThread(c, c.title);
+        threadPane.appendChild(chat.node);
+        var form = chat.node.querySelector(".message-form");
+        form.parentNode.insertBefore(templatePicker(c, chat), form);
+        chat.start();
+
+        sidePane.appendChild(el("h3", null, "Case"));
+        var sFlag = saveFlag();
+        sidePane.appendChild(fieldWrap("Status", caseField(c, "status", selectBox(STATUS_LABELS, c.status, "Status"), sFlag), sFlag));
+        var pFlag = saveFlag();
+        sidePane.appendChild(fieldWrap("Priority", caseField(c, "priority", selectBox(PRIORITY_LABELS, c.priority, "Priority"), pFlag), pFlag));
+        var facts = el("dl", "answers side-facts");
+        function fact(label, value) {
+          if (!value) return;
+          facts.appendChild(el("dt", null, label));
+          var dd = el("dd");
+          if (typeof value === "string") dd.textContent = value;
+          else dd.appendChild(value);
+          facts.appendChild(dd);
+        }
+        fact("Source", SOURCE_LABELS[c.source]);
+        fact("Wants help with", (c.helpWanted || []).join(", "));
+        if (c.client) {
+          fact("Email", mailLink(c.client.email));
+          if (c.client.phone) fact("Phone", telLink(c.client.phone));
+        }
+        fact("Deadline", c.deadline ? formatDay(c.deadline) : "");
+        fact("Opened", formatDate(c.createdAt));
+        sidePane.appendChild(facts);
+        var links = el("p", "side-links");
+        links.appendChild(caseLink(c, "Open case"));
+        if (c.client) links.appendChild(clientLink(c.client, "Open client"));
+        sidePane.appendChild(links);
+      }, function (err) {
+        threadPane.appendChild(el("p", "portal-error", err.message));
+      });
+    }
+
+    if (!caseId) showConversation();
+    // The list refreshes every 30 seconds while the inbox is open; the open
+    // conversation is live on its own.
+    var poll = setInterval(function () { refreshList(true).catch(function () {}); }, 30000);
+    cleanups.push(function () { clearInterval(poll); });
+    return refreshList(false);
+  }
+
+  // ---------- Settings ----------
+  // Each section is function (box) returning a promise; later sections add theirs.
+  var SETTINGS_SECTIONS = [];
+
+  function settingsSection(title, hint) {
+    var section = el("section", "settings-section");
+    section.appendChild(el("h2", null, title));
+    if (hint) section.appendChild(el("p", "comments-hint", hint));
+    return section;
+  }
+
+  // An editable list of templates: each field saves when it changes.
+  function templateEditor(t, path, fields, onDelete) {
+    var item = el("li", "template-item");
+    fields.forEach(function (f) {
+      var input = f.multiline ? el("textarea") : el("input");
+      input.className = f.multiline ? "text-input template-body" : "text-input";
+      input.value = t[f.key] || "";
+      input.maxLength = f.max;
+      if (f.placeholder) input.placeholder = f.placeholder;
+      var flag = saveFlag();
+      input.addEventListener("change", function () {
+        var body = {};
+        body[f.key] = input.value;
+        autoSave(flag, api(path + "/" + t.id, { method: "PATCH", body: body })).then(function (data) {
+          Object.assign(t, data.template || data.checklist || {});
+        }, function () { input.value = t[f.key] || ""; });
+      });
+      item.appendChild(fieldWrap(f.label, input, flag));
+    });
+    var remove = el("button", "mini-button danger", "Delete");
+    remove.type = "button";
+    var dFlag = saveFlag();
+    remove.addEventListener("click", function () {
+      if (!confirm("Delete \"" + t.name + "\"? This cannot be undone.")) return;
+      autoSave(dFlag, api(path + "/" + t.id, { method: "DELETE" })).then(function () {
+        item.remove();
+        if (onDelete) onDelete(t);
+      }, function () {});
+    });
+    var actions = el("div", "row-actions");
+    actions.appendChild(remove);
+    actions.appendChild(dFlag);
+    item.appendChild(actions);
+    return item;
+  }
+
+  SETTINGS_SECTIONS.push(function (box) {
+    var section = settingsSection("Reply templates", "Insert these from the message box in the Inbox or on a case. Placeholders: {{first_name}}, {{name}}, {{tax_year}}, {{case_title}}.");
+    box.appendChild(section);
+    var list = el("ul", "template-list");
+    section.appendChild(list);
+    var fields = [
+      { key: "name", label: "Name", max: 100 },
+      { key: "category", label: "Category", max: 50, placeholder: "Optional" },
+      { key: "body", label: "Text", max: 2000, multiline: true },
+    ];
+    function empty() {
+      if (!list.querySelector(".template-item") && !list.querySelector(".empty")) list.appendChild(el("li", "empty", "No reply templates yet. Add your most common answers below."));
+    }
+    var form = el("form", "form inline-form");
+    var name = el("input");
+    name.required = true;
+    name.maxLength = 100;
+    var category = el("input");
+    category.maxLength = 50;
+    category.placeholder = "Optional";
+    var text = el("textarea");
+    text.required = true;
+    text.maxLength = 2000;
+    text.placeholder = "Hi {{first_name}}, ...";
+    form.appendChild(fieldWrap("Name", name));
+    form.appendChild(fieldWrap("Category", category));
+    form.appendChild(fieldWrap("Text", text));
+    var add = el("button", "pill", "Add template");
+    add.type = "submit";
+    form.appendChild(add);
+    var error = el("p", "portal-error");
+    error.setAttribute("role", "alert");
+    form.appendChild(error);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      add.disabled = true;
+      error.textContent = "";
+      api("/admin/templates", { method: "POST", body: { name: name.value, category: category.value, body: text.value } }).then(function (data) {
+        templatesCache = null;
+        var e2 = list.querySelector(".empty");
+        if (e2) e2.remove();
+        list.appendChild(templateEditor(data.template, "/admin/templates", fields, function () { templatesCache = null; empty(); }));
+        form.reset();
+      }, function (err) { error.textContent = err.message; }).then(function () { add.disabled = false; });
+    });
+    section.appendChild(el("h3", null, "New template"));
+    section.appendChild(form);
+    return api("/admin/templates").then(function (data) {
+      templatesCache = data.templates;
+      data.templates.forEach(function (t) {
+        list.appendChild(templateEditor(t, "/admin/templates", fields, function () { templatesCache = null; empty(); }));
+      });
+      empty();
+    });
+  });
+
+  function loadSettings(arg, current) {
+    var box = document.getElementById("settings-body");
+    box.textContent = "";
+    var chain = Promise.resolve();
+    SETTINGS_SECTIONS.forEach(function (section) {
+      chain = chain.then(function () { if (current === routeId) return section(box); });
+    });
+    return chain;
+  }
+
   // ---------- Routing ----------
   var VIEWS = {
     dashboard: { title: "Dashboard", nav: "dashboard", load: loadDashboard },
+    inbox: { title: "Inbox", nav: "inbox", load: loadInbox },
     cases: { title: "Cases", nav: "cases", load: loadCases },
     case: { title: "Case", nav: "cases", load: loadCase, needsId: true },
     clients: { title: "Clients", nav: "clients", load: loadClients },
     client: { title: "Client", nav: "clients", load: loadClient, needsId: true },
     access: { title: "Delete and block clients", nav: "access", load: loadAccess },
     calendar: { title: "Calendar", nav: "calendar", load: loadCalendar },
+    settings: { title: "Settings", nav: "settings", load: loadSettings },
   };
   var DEFAULT_VIEW = "dashboard";
 
@@ -1077,6 +1410,7 @@
     // Old links: #intakes and #manage now live in Cases.
     if (h.view === "intakes" || h.view === "manage") h.view = "cases";
     var spec = VIEWS[h.view];
+    if (h.view === "inbox" && h.id && !/^[a-f0-9]{24}$/.test(h.id)) h.id = null;
     if (!spec || (spec.needsId && !/^[a-f0-9]{24}$/.test(h.id || ""))) {
       h.view = DEFAULT_VIEW;
       spec = VIEWS[DEFAULT_VIEW];
@@ -1084,6 +1418,9 @@
     hashParams = h.params;
     var current = ++routeId;
     stopChats();
+    cleanups.forEach(function (fn) { fn(); });
+    cleanups = [];
+    refreshUnread();
     showError("portal-error", "");
     document.querySelectorAll(".admin-view").forEach(function (section) {
       section.hidden = section.id !== "view-" + h.view;

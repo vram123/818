@@ -11,6 +11,7 @@ import { HttpError, headers, reply, readJson, clientIp, requireUser, toDay } fro
 import { ensureCase, archiveCasesOf, STATUS_FOR_STAGE, NOT_ARCHIVED, routes as caseRoutes } from "./cases.js";
 import { logEvent } from "./events.js";
 import { routes as dashboardRoutes } from "./dashboard.js";
+import { routes as inboxRoutes } from "./inbox.js";
 import { threadFor, sideOf, publicMessage, room, postMessage } from "./messaging.js";
 
 // Failed logins allowed per email and per IP address (and signups per IP)
@@ -583,6 +584,7 @@ const ROUTES = [
   ["POST", /^\/(?<kind>intakes|consultations|cases)\/(?<id>[^/]+)\/messages$/, sendMessage],
   ...caseRoutes,
   ...dashboardRoutes,
+  ...inboxRoutes,
 ];
 
 // GET /intakes/:id/live or /consultations/:id/live with Upgrade: websocket.
