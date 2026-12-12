@@ -80,10 +80,6 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>
               Clients
             </a>
-            <a href="#access" data-view="access">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M4.9 4.9l14.2 14.2"/></svg>
-              Block clients
-            </a>
             <a href="#calendar" data-view="calendar">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
               Calendar
@@ -122,27 +118,16 @@
             <!-- Every client account as a sheet -->
             <section class="admin-view" id="view-clients" aria-label="Clients" hidden>
               <div class="sheet-tools">
-                <input type="search" id="clients-search" placeholder="Search by name or email" aria-label="Search clients">
+                <input type="search" id="clients-search" placeholder="Search name, email, phone or tag" aria-label="Search clients">
+                <label class="tool-check"><input type="checkbox" id="clients-tests"> <span>Show test records</span></label>
+                <label class="tool-check"><input type="checkbox" id="clients-archived"> <span>Show archived</span></label>
                 <span class="sheet-count" id="clients-count"></span>
                 <button class="mini-button" type="button" id="clients-csv">Download for Excel (CSV)</button>
               </div>
               <div class="sheet-wrap">
                 <table class="sheet" id="clients-table"></table>
               </div>
-              <p class="comments-hint">Click a column name to sort. Click a name or Open form to see that client's portal.</p>
-            </section>
-
-            <!-- Block or delete accounts -->
-            <section class="admin-view" id="view-access" aria-label="Delete and block clients" hidden>
-              <p class="notice warning" role="note"><strong>Block</strong> logs the client out at once and stops them from logging in until you unblock them; nothing is deleted.</p>
-              <div class="sheet-wrap">
-                <table class="sheet" id="access-table">
-                  <thead>
-                    <tr><th>Client</th><th>Email</th><th>Form status</th><th>Account</th><th>Actions</th></tr>
-                  </thead>
-                  <tbody></tbody>
-                </table>
-              </div>
+              <p class="comments-hint">Click a column name to sort. Click a name to open that client's file.</p>
             </section>
 
             <!-- Forms sent and edited, and deadlines, by day -->
@@ -165,7 +150,7 @@
             </section>
 
             <!-- One client's portal (#client/<id>) -->
-            <section class="admin-view" id="view-client" aria-label="Client portal" hidden>
+            <section class="admin-view" id="view-client" aria-label="Client file" hidden>
               <a class="client-link back-to" href="#clients"><span aria-hidden="true">&larr;</span> All clients</a>
               <div id="client-view"></div>
             </section>

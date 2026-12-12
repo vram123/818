@@ -12,7 +12,9 @@ import { ensureCase, archiveCasesOf, STATUS_FOR_STAGE, NOT_ARCHIVED, routes as c
 import { logEvent } from "./events.js";
 import { routes as dashboardRoutes } from "./dashboard.js";
 import { routes as inboxRoutes } from "./inbox.js";
-import { threadFor, sideOf, publicMessage, room, postMessage } from "./messaging.js";
+import { threadFor, sideOf, publicMessage, room, postMessage, threadSummary } from "./messaging.js";
+import { publicIntake, publicConsultation, publicComment } from "./public.js";
+import { routes as clientRoutes } from "./clients.js";
 
 // Failed logins allowed per email and per IP address (and signups per IP)
 // in a LOGIN_WINDOW_MINUTES window. The window starts at the first attempt.
@@ -39,24 +41,8 @@ function publicUser(user) {
   return { name: user.name, email: user.email, role: user.role };
 }
 
-function publicIntake(doc) {
-  return {
-    id: doc._id.toString(),
-    status: doc.status,
-    createdAt: doc.createdAt,
-    updatedAt: doc.updatedAt || null,
-    statusChangedAt: doc.statusChangedAt || null,
-    deadline: doc.deadline || null,
-    answers: doc.answers,
-  };
-}
 
-// Garo's comments belong to the client, not to one form, so they survive the
-// client sending a new form (which replaces the old one).
-function publicComment(doc) {
-  return { id: doc._id.toString(), body: doc.body, createdAt: doc.createdAt };
-}
-
+// Garo's comments (see public.js) for some clients, oldest first.
 function commentsFor(db, userIds) {
   return db.collection("comments").find({ userId: { $in: userIds } }).sort({ createdAt: 1 }).toArray();
 }
@@ -156,6 +142,7 @@ async function login({ db, request }) {
   await refundAttempt(db, ipKey);
   // Said only after the right password, so it does not reveal who is blocked.
   if (user.blocked) throw new HttpError(403, "This account has been blocked. Please call 310-941-1144.");
+  if (user.deletedAt) throw new HttpError(403, "This account has been closed. Please call 310-941-1144.");
   const token = await createSession(db, user._id);
   return [{ user: publicUser(user) }, 200, sessionCookie(request, token)];
 }
@@ -265,10 +252,6 @@ async function editIntake({ db, request, env }) {
 // Free consultation answers from pages/consultation.html. Like the intake,
 // each client keeps one current request: a new one is saved, then older ones
 // are archived.
-function publicConsultation(doc) {
-  return { id: doc._id.toString(), createdAt: doc.createdAt, answers: doc.answers };
-}
-
 async function submitConsultation({ db, request, env }) {
   const user = await requireUser(db, request, env, "client");
   const { answers, error } = validateConsultation(await readJson(request));
@@ -303,20 +286,6 @@ async function adminConsultations({ db, request, env }) {
     };
   });
   return [{ consultations }, 200];
-}
-
-// How many messages each intake form or consultation (field is "intakeId"
-// or "consultationId") has and who sent the last one, so Garo's lists can
-// flag the ones where the client is waiting for an answer.
-async function threadSummary(db, field, docs) {
-  const threads = new Map();
-  const summary = await db.collection("messages").aggregate([
-    { $match: { [field]: { $in: docs.map((d) => d._id) } } },
-    { $sort: { createdAt: -1 } },
-    { $group: { _id: "$" + field, count: { $sum: 1 }, lastFrom: { $first: "$from" }, lastAt: { $first: "$createdAt" } } },
-  ]).toArray();
-  for (const t of summary) threads.set(t._id.toString(), { count: t.count, lastFrom: t.lastFrom, lastAt: t.lastAt });
-  return threads;
 }
 
 async function adminIntakes({ db, request, url, env }) {
@@ -409,120 +378,6 @@ async function updateIntake({ db, ObjectId, request, params, env }) {
   return [{ intake: publicIntake(doc) }, 200];
 }
 
-// ---------- Garo's client management ----------
-
-const NO_THREAD = { count: 0, lastFrom: null, lastAt: null };
-
-function publicClient(u) {
-  return { id: u._id.toString(), name: u.name, email: u.email, createdAt: u.createdAt || null, blocked: Boolean(u.blocked) };
-}
-
-// The latest document per client in a collection, keyed by the client's id.
-async function latestByUser(db, collection, ids) {
-  const docs = await db.collection(collection).find({ userId: { $in: ids }, ...NOT_ARCHIVED }).sort({ createdAt: -1 }).toArray();
-  const byUser = new Map();
-  for (const d of docs) if (!byUser.has(d.userId.toString())) byUser.set(d.userId.toString(), d);
-  return byUser;
-}
-
-// Every client account, newest first, with a summary of their intake form
-// and consultation request: the clients table, the manage and block lists
-// and the calendar on admin.html all come from this.
-async function adminClients({ db, request, env }) {
-  await requireUser(db, request, env, "admin");
-  const users = await db.collection("users").find({}, { projection: { name: 1, email: 1, createdAt: 1, blocked: 1 } })
-    .sort({ createdAt: -1 }).limit(1000).toArray();
-  const ids = users.map((u) => u._id);
-  const [intakes, consultations] = await Promise.all([latestByUser(db, "intakes", ids), latestByUser(db, "consultations", ids)]);
-  const [intakeThreads, consultThreads] = await Promise.all([
-    threadSummary(db, "intakeId", [...intakes.values()]),
-    threadSummary(db, "consultationId", [...consultations.values()]),
-  ]);
-  const clients = users.map((u) => {
-    const key = u._id.toString();
-    const intake = intakes.get(key);
-    const consultation = consultations.get(key);
-    return {
-      ...publicClient(u),
-      intake: intake ? {
-        id: intake._id.toString(),
-        taxYear: intake.answers?.taxYear ?? null,
-        status: intake.status,
-        createdAt: intake.createdAt,
-        updatedAt: intake.updatedAt || null,
-        statusChangedAt: intake.statusChangedAt || null,
-        deadline: intake.deadline || null,
-        messages: intakeThreads.get(intake._id.toString()) || NO_THREAD,
-      } : null,
-      consultation: consultation ? {
-        id: consultation._id.toString(),
-        createdAt: consultation.createdAt,
-        messages: consultThreads.get(consultation._id.toString()) || NO_THREAD,
-      } : null,
-    };
-  });
-  return [{ clients }, 200];
-}
-
-async function findClient(db, ObjectId, id) {
-  if (!ObjectId.isValid(id)) throw new HttpError(404, "Client not found.");
-  const user = await db.collection("users").findOne({ _id: new ObjectId(id) }, { projection: { passwordHash: 0 } });
-  if (!user) throw new HttpError(404, "Client not found.");
-  return user;
-}
-
-// Everything one client sees on their dashboard, for Garo's view of it.
-async function adminClient({ db, ObjectId, request, params, env }) {
-  await requireUser(db, request, env, "admin");
-  const user = await findClient(db, ObjectId, params.id);
-  const [intake, consultation, comments] = await Promise.all([
-    latestIntake(db, user),
-    db.collection("consultations").findOne({ userId: user._id, ...NOT_ARCHIVED }, { sort: { createdAt: -1 } }),
-    commentsFor(db, [user._id]),
-  ]);
-  const [intakeThreads, consultThreads] = await Promise.all([
-    threadSummary(db, "intakeId", intake ? [intake] : []),
-    threadSummary(db, "consultationId", consultation ? [consultation] : []),
-  ]);
-  const client = { id: user._id.toString(), name: user.name, email: user.email };
-  return [{
-    client: publicClient(user),
-    intake: intake ? { ...publicIntake(intake), client, messages: intakeThreads.get(intake._id.toString()) || NO_THREAD } : null,
-    consultation: consultation ? { ...publicConsultation(consultation), client, messages: consultThreads.get(consultation._id.toString()) || NO_THREAD } : null,
-    comments: comments.map(publicComment),
-  }, 200];
-}
-
-// Blocks or unblocks a client. Blocking ends their sessions at once, and
-// currentUser and login refuse a blocked account from then on.
-async function updateClient({ db, ObjectId, request, params, env }) {
-  await requireUser(db, request, env, "admin");
-  const b = await readJson(request);
-  if (typeof b.blocked !== "boolean") throw new HttpError(400, "Nothing to change.");
-  const user = await findClient(db, ObjectId, params.id);
-  await db.collection("users").updateOne({ _id: user._id }, b.blocked ? { $set: { blocked: true, blockedAt: new Date() } } : { $unset: { blocked: "", blockedAt: "" } });
-  if (b.blocked) await db.collection("sessions").deleteMany({ userId: user._id });
-  return [{ client: publicClient({ ...user, blocked: b.blocked }) }, 200];
-}
-
-// Deletes a client's account and everything that belongs to it: sessions,
-// intake form, consultation request, Garo's comments and their messages.
-async function deleteClient({ db, ObjectId, request, params, env }) {
-  await requireUser(db, request, env, "admin");
-  const user = await findClient(db, ObjectId, params.id);
-  const mine = { userId: user._id };
-  await db.collection("sessions").deleteMany(mine);
-  await Promise.all([
-    db.collection("intakes").deleteMany(mine),
-    db.collection("consultations").deleteMany(mine),
-    db.collection("comments").deleteMany(mine),
-    db.collection("messages").deleteMany(mine),
-    db.collection("login_failures").deleteOne({ _id: "email:" + user.email }),
-  ]);
-  await db.collection("users").deleteOne({ _id: user._id });
-  return [{ ok: true }, 200];
-}
-
 // The conversation on one intake form or consultation. ?after=<ISO date> returns only newer
 // messages (the page catching up after a reconnect). ?passive=1 checks the
 // session without extending it, for those automatic catch-ups.
@@ -574,10 +429,6 @@ const ROUTES = [
   ["GET", /^\/admin\/intakes$/, adminIntakes],
   ["GET", /^\/admin\/consultations$/, adminConsultations],
   ["PATCH", /^\/admin\/intakes\/(?<id>[^/]+)$/, updateIntake],
-  ["GET", /^\/admin\/clients$/, adminClients],
-  ["GET", /^\/admin\/clients\/(?<id>[^/]+)$/, adminClient],
-  ["PATCH", /^\/admin\/clients\/(?<id>[^/]+)$/, updateClient],
-  ["DELETE", /^\/admin\/clients\/(?<id>[^/]+)$/, deleteClient],
   ["POST", /^\/admin\/intakes\/(?<id>[^/]+)\/comments$/, addComment],
   ["DELETE", /^\/admin\/comments\/(?<id>[^/]+)$/, deleteComment],
   ["GET", /^\/(?<kind>intakes|consultations|cases)\/(?<id>[^/]+)\/messages$/, listMessages],
@@ -585,6 +436,7 @@ const ROUTES = [
   ...caseRoutes,
   ...dashboardRoutes,
   ...inboxRoutes,
+  ...clientRoutes,
 ];
 
 // GET /intakes/:id/live or /consultations/:id/live with Upgrade: websocket.

@@ -86,3 +86,18 @@ export async function postMessage(db, env, thread, from, body, { automated = fal
   }
   return { message, notify };
 }
+
+// How many messages each intake form or consultation (field is "intakeId"
+// or "consultationId") has and who sent the last one, so Garo's lists can
+// flag the ones where the client is waiting for an answer.
+export async function threadSummary(db, field, docs) {
+  const threads = new Map();
+  const summary = await db.collection("messages").aggregate([
+    { $match: { [field]: { $in: docs.map((d) => d._id) } } },
+    { $sort: { createdAt: -1 } },
+    { $group: { _id: "$" + field, count: { $sum: 1 }, lastFrom: { $first: "$from" }, lastAt: { $first: "$createdAt" } } },
+  ]).toArray();
+  for (const t of summary) threads.set(t._id.toString(), { count: t.count, lastFrom: t.lastFrom, lastAt: t.lastAt });
+  return threads;
+}
+

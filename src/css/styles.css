@@ -1125,3 +1125,23 @@ body.chat-locked { overflow: hidden; }
 .template-body { min-height: 90px; resize: vertical; width: 100%; }
 .inline-form textarea { min-width: min(420px, 100%); min-height: 80px; }
 .inbox-side .stage-select, .template-item .stage-select { margin-left: 0; }
+
+/* Client file */
+.client-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0 8px; }
+.client-tabs { margin: 28px 0 16px; }
+.client-tabs a { font-weight: 700; font-size: 14px; padding: 8px 16px; border-radius: 999px; border: 2px solid var(--line); background: var(--white); color: var(--ink); }
+.client-tabs a:hover { border-color: var(--blue-300); }
+.client-tabs a[aria-current="page"] { border-color: var(--blue-500); background: var(--blue-100); }
+.portal .client-tab h3 { font-size: 16px; font-weight: 800; margin: 18px 0 8px; }
+.intake-item.replaced { background: #f8f9fb; }
+.intake-item .notice { margin: 0 0 12px; }
+.case-controls .tool-check { align-self: center; }
+.pill.danger { background: var(--error); }
+.pill.danger:hover { background: #8f1c13; }
+.pill:disabled { opacity: 0.5; cursor: default; }
+.confirm-dialog { border: 0; border-radius: 24px; padding: 28px; max-width: min(520px, 92vw); box-shadow: var(--shadow); color: var(--ink); margin: auto; }
+.confirm-dialog::backdrop { background: rgba(13, 27, 51, 0.45); }
+.confirm-dialog h2 { font-size: 22px; font-weight: 800; margin-bottom: 10px; }
+.confirm-dialog p { color: var(--muted); margin-bottom: 16px; }
+.confirm-dialog .confirm-typed { flex-direction: column; align-items: stretch; gap: 6px; margin-bottom: 16px; display: flex; }
+.confirm-dialog .row-actions { display: flex; justify-content: flex-end; gap: 10px; }

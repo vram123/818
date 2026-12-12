@@ -36,6 +36,8 @@
 
   var openChats = [];
   var routeId = 0;
+  // Sections of the Settings view: { order, render(box) -> promise }.
+  var SETTINGS_SECTIONS = [];
   var hashParams = new URLSearchParams("");
 
   // ---------- Small helpers ----------
@@ -264,6 +266,7 @@
 
   // A small form to open a case by hand for an existing client.
   function newCaseForm(box, reload, presetClient) {
+    // box: where the form goes (after its first child); presetClient skips the client list.
     var old = document.getElementById("new-case-form");
     if (old) { old.remove(); return; }
     var form = el("form", "form inline-form");
@@ -288,7 +291,7 @@
     form.appendChild(error);
     box.insertBefore(form, box.children[1] || null);
     function fill(clients) {
-      clients.filter(function (c) { return !c.archived; }).forEach(function (c) {
+      clients.filter(function (c) { return !c.archivedAt; }).forEach(function (c) {
         var o = el("option", null, c.name + " (" + c.email + ")");
         o.value = c.id;
         o.selected = presetClient && presetClient.id === c.id;
@@ -665,8 +668,8 @@
   // ---------- Clients, block and delete, calendar ----------
   var clientsCache = [];
 
-  function fetchClients() {
-    return api("/admin/clients").then(function (data) {
+  function fetchClients(archived) {
+    return api("/admin/clients" + (archived ? "?archived=1" : "")).then(function (data) {
       clientsCache = data.clients;
       return clientsCache;
     });
@@ -688,41 +691,33 @@
     body.appendChild(tr);
   }
 
-  function stageBadge(intake) {
-    if (!intake) return null;
-    return el("span", "badge " + intake.status, STAGE_LABELS[intake.status] || intake.status);
-  }
-
   function accountBadge(client) {
+    if (client.archivedAt) return el("span", "badge archived", "Archived");
     return el("span", "badge " + (client.blocked ? "blocked" : "active"), client.blocked ? "Blocked" : "Active");
   }
 
-  function waitingBadge(client) {
-    var waiting = (client.intake && client.intake.messages.lastFrom === "client") ||
-      (client.consultation && client.consultation.messages.lastFrom === "client");
-    return waiting ? el("span", "badge waiting", "Client waiting") : null;
-  }
-
   var clientSort = { key: "createdAt", dir: -1 };
-  var clientSearch = "";
+  var clientFilters = { q: "", tests: false, archived: false };
 
   var CLIENT_COLUMNS = [
     { key: "name", label: "Name", value: function (c) { return c.name; }, show: function (c) { return clientLink(c); } },
     { key: "email", label: "Email", value: function (c) { return c.email; }, show: function (c) { return mailLink(c.email); } },
+    { key: "phone", label: "Phone", value: function (c) { return c.phone; }, show: function (c) { return c.phone ? telLink(c.phone) : null; } },
+    { key: "tags", label: "Tags", value: function (c) { return (c.tags || []).join(", "); } },
     { key: "createdAt", label: "Joined", value: function (c) { return c.createdAt || ""; }, text: function (c) { return c.createdAt ? formatDate(c.createdAt) : ""; } },
-    { key: "form", label: "Intake form", value: function (c) { return c.intake ? "Yes" : "No"; }, show: function (c) {
-      return c.intake ? clientLink(c, "Open form") : null;
-    } },
-    { key: "taxYear", label: "Tax year", value: function (c) { return c.intake ? String(c.intake.taxYear) : ""; } },
-    { key: "status", label: "Status", value: function (c) { return c.intake ? STAGE_LABELS[c.intake.status] : ""; },
-      order: function (c) { return c.intake ? String(STAGES.indexOf(c.intake.status)) : ""; },
-      show: function (c) { return stageBadge(c.intake); } },
-    { key: "sent", label: "Form sent", value: function (c) { return c.intake ? c.intake.createdAt : ""; }, text: function (c) { return c.intake ? formatDate(c.intake.createdAt) : ""; } },
-    { key: "edited", label: "Last edited", value: function (c) { return c.intake && c.intake.updatedAt || ""; }, text: function (c) { return c.intake && c.intake.updatedAt ? formatDate(c.intake.updatedAt) : ""; } },
-    { key: "deadline", label: "Deadline", value: function (c) { return c.intake && c.intake.deadline || ""; }, text: function (c) { return c.intake ? formatDay(c.intake.deadline) : ""; } },
-    { key: "consultation", label: "Consultation", value: function (c) { return c.consultation ? c.consultation.createdAt : ""; }, text: function (c) { return c.consultation ? formatDate(c.consultation.createdAt) : ""; } },
-    { key: "messages", label: "Messages", value: function (c) { return waitingBadge(c) ? "Client waiting" : ""; }, show: waitingBadge },
-    { key: "account", label: "Account", value: function (c) { return c.blocked ? "Blocked" : "Active"; }, show: accountBadge },
+    { key: "open", label: "Open cases", value: function (c) { return String(c.cases.open); }, order: function (c) { return String(c.cases.open).padStart(4, "0"); } },
+    { key: "status", label: "Latest case", value: function (c) { return c.cases.latestStatus ? STATUS_LABELS[c.cases.latestStatus] : ""; },
+      order: function (c) { return c.cases.latestStatus ? String(CASE_STATUSES.indexOf(c.cases.latestStatus)) : ""; },
+      show: function (c) { return c.cases.latestStatus ? statusBadge(c.cases.latestStatus) : null; } },
+    { key: "waiting", label: "Messages", value: function (c) { return c.cases.waiting ? "Client waiting" : ""; },
+      show: function (c) { return c.cases.waiting ? el("span", "badge waiting", "Client waiting") : null; } },
+    { key: "account", label: "Account", value: function (c) { return (c.archivedAt ? "Archived" : c.blocked ? "Blocked" : "Active") + (c.isTest ? ", test" : ""); },
+      show: function (c) {
+        var wrap = el("span", "case-badges");
+        wrap.appendChild(accountBadge(c));
+        if (c.isTest) wrap.appendChild(el("span", "badge test", "Test"));
+        return wrap;
+      } },
   ];
 
   function columnText(col, c) {
@@ -730,7 +725,7 @@
   }
 
   function sortedClients(clients) {
-    var col = CLIENT_COLUMNS.filter(function (c) { return c.key === clientSort.key; })[0] || CLIENT_COLUMNS[2];
+    var col = CLIENT_COLUMNS.filter(function (c) { return c.key === clientSort.key; })[0] || CLIENT_COLUMNS[4];
     var order = col.order || col.value;
     return clients.slice().sort(function (a, b) {
       var x = String(order(a) || "").toLowerCase(), y = String(order(b) || "").toLowerCase();
@@ -739,9 +734,13 @@
     });
   }
 
-  function matchesSearch(c) {
-    var q = clientSearch.trim().toLowerCase();
-    return !q || c.name.toLowerCase().indexOf(q) !== -1 || c.email.toLowerCase().indexOf(q) !== -1;
+  function visibleClients() {
+    var q = clientFilters.q.trim().toLowerCase();
+    return clientsCache.filter(function (c) {
+      if (c.isTest && !clientFilters.tests) return false;
+      if (!q) return true;
+      return [c.name, c.email, c.phone, (c.tags || []).join(" ")].some(function (v) { return String(v || "").toLowerCase().indexOf(q) !== -1; });
+    });
   }
 
   function renderClientsSheet() {
@@ -767,25 +766,34 @@
     head.appendChild(tr);
     table.appendChild(head);
     var body = el("tbody");
-    var rows = sortedClients(clientsCache.filter(matchesSearch));
+    var shown = visibleClients();
+    var rows = sortedClients(shown);
     rows.forEach(function (c, i) {
       var row = el("tr");
-      if (c.blocked) row.className = "is-blocked";
+      if (c.blocked || c.archivedAt) row.className = "is-blocked";
       row.appendChild(el("td", "row-num", String(i + 1)));
       CLIENT_COLUMNS.forEach(function (col) {
         row.appendChild(cell(col.show ? col.show(c) : columnText(col, c)));
       });
       body.appendChild(row);
     });
-    if (!rows.length) emptyRow(body, CLIENT_COLUMNS.length + 1, clientsCache.length ? "No clients match your search." : "No client accounts yet.");
+    if (!rows.length) emptyRow(body, CLIENT_COLUMNS.length + 1, clientsCache.length ? "No clients match. Clear the search or show test records." : "No client accounts yet. Clients appear here when they sign up.");
     table.appendChild(body);
     document.getElementById("clients-count").textContent = rows.length + (rows.length === 1 ? " client" : " clients") +
       (rows.length !== clientsCache.length ? " of " + clientsCache.length : "");
   }
 
   document.getElementById("clients-search").addEventListener("input", function (e) {
-    clientSearch = e.target.value;
+    clientFilters.q = e.target.value;
     renderClientsSheet();
+  });
+  document.getElementById("clients-tests").addEventListener("change", function (e) {
+    clientFilters.tests = e.target.checked;
+    renderClientsSheet();
+  });
+  document.getElementById("clients-archived").addEventListener("change", function (e) {
+    clientFilters.archived = e.target.checked;
+    loadClients().catch(function (err) { showError("portal-error", err.message); });
   });
 
   // The sheet as a CSV file that opens in Excel. A cell starting with = + -
@@ -797,12 +805,10 @@
       return '"' + text.replace(/"/g, '""') + '"';
     }
     var lines = [CLIENT_COLUMNS.map(function (col) { return csvCell(col.label); }).join(",")];
-    sortedClients(clientsCache.filter(matchesSearch)).forEach(function (c) {
-      lines.push(CLIENT_COLUMNS.map(function (col) {
-        return csvCell(col.key === "form" ? (c.intake ? "Yes" : "No") : columnText(col, c));
-      }).join(","));
+    sortedClients(visibleClients()).forEach(function (c) {
+      lines.push(CLIENT_COLUMNS.map(function (col) { return csvCell(columnText(col, c)); }).join(","));
     });
-    var blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    var blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
     var link = el("a");
     link.href = URL.createObjectURL(blob);
     link.download = "818-clients-" + new Date().toISOString().slice(0, 10) + ".csv";
@@ -813,50 +819,7 @@
   });
 
   function loadClients() {
-    return fetchClients().then(renderClientsSheet);
-  }
-
-  function renderAccess() {
-    var body = document.querySelector("#access-table tbody");
-    body.textContent = "";
-    clientsCache.forEach(function (c) {
-      var tr = el("tr");
-      if (c.blocked) tr.className = "is-blocked";
-      var account = cell(accountBadge(c));
-      var actionsCell = el("td");
-      var actions = el("div", "row-actions");
-      actionsCell.appendChild(actions);
-      var flag = saveFlag();
-      var block = el("button", "mini-button", c.blocked ? "Unblock" : "Block");
-      block.type = "button";
-      block.addEventListener("click", function () {
-        var blocking = !c.blocked;
-        if (blocking && !confirm("Block " + c.name + "? They are logged out now and cannot log in until you unblock them.")) return;
-        block.disabled = true;
-        autoSave(flag, api("/admin/clients/" + c.id, { method: "PATCH", body: { blocked: blocking } })).then(function (data) {
-          c.blocked = data.client.blocked;
-          tr.className = c.blocked ? "is-blocked" : "";
-          account.textContent = "";
-          account.appendChild(accountBadge(c));
-          block.textContent = c.blocked ? "Unblock" : "Block";
-        }, function () {}).then(function () {
-          block.disabled = false;
-        });
-      });
-      actions.appendChild(block);
-      actions.appendChild(flag);
-      tr.appendChild(cell(clientLink(c)));
-      tr.appendChild(cell(mailLink(c.email)));
-      tr.appendChild(cell(stageBadge(c.intake)));
-      tr.appendChild(account);
-      tr.appendChild(actionsCell);
-      body.appendChild(tr);
-    });
-    if (!clientsCache.length) emptyRow(body, 5, "No client accounts yet.");
-  }
-
-  function loadAccess() {
-    return fetchClients().then(renderAccess);
+    return fetchClients(clientFilters.archived).then(renderClientsSheet);
   }
 
   var EVENT_TYPES = { created: "Form sent", edited: "Form edited", deadline: "Deadline", consult: "Consultation" };
@@ -936,38 +899,339 @@
     return fetchClients().then(renderCalendar);
   }
 
-  // ----- One client (until the full client file) -----
-  function loadClient(id, current) {
+  // ---------- Confirmation dialogs ----------
+  // A modal <dialog>: resolves true when Garo confirms. With typed, the
+  // confirm button stays off until that exact text is typed.
+  function confirmDialog(title, text, options) {
+    options = options || {};
+    return new Promise(function (resolve) {
+      var dialog = el("dialog", "confirm-dialog");
+      dialog.setAttribute("aria-labelledby", "confirm-title");
+      var form = el("form");
+      form.method = "dialog";
+      var h = el("h2", null, title);
+      h.id = "confirm-title";
+      form.appendChild(h);
+      form.appendChild(el("p", null, text));
+      var input = null;
+      if (options.typed) {
+        var label = el("label", "auto-field confirm-typed");
+        label.appendChild(el("span", "field-label", "Type " + options.typed + " to confirm"));
+        input = el("input", "text-input");
+        input.autocomplete = "off";
+        label.appendChild(input);
+        form.appendChild(label);
+      }
+      var actions = el("div", "row-actions");
+      var cancel = el("button", "mini-button", "Cancel");
+      cancel.type = "button";
+      var ok = el("button", "pill" + (options.danger ? " danger" : ""), options.confirm || "Confirm");
+      ok.type = "submit";
+      if (input) {
+        ok.disabled = true;
+        input.addEventListener("input", function () {
+          ok.disabled = input.value.trim().toLowerCase() !== options.typed.toLowerCase();
+        });
+      }
+      actions.appendChild(cancel);
+      actions.appendChild(ok);
+      form.appendChild(actions);
+      dialog.appendChild(form);
+      document.body.appendChild(dialog);
+      var answered = false;
+      function done(value) {
+        if (answered) return;
+        answered = true;
+        dialog.close();
+        dialog.remove();
+        resolve(value);
+      }
+      cancel.addEventListener("click", function () { done(false); });
+      dialog.addEventListener("cancel", function () { done(false); });
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        if (!ok.disabled) done(input ? input.value.trim() : true);
+      });
+      dialog.showModal();
+      (input || cancel).focus();
+    });
+  }
+
+  // ---------- One client's file ----------
+  // Tabs: each is { key, label, render(box, data, client) }. Notes and
+  // Documents are added by their sections below.
+  var CLIENT_TABS = [
+    { key: "timeline", label: "Timeline", render: clientTimeline },
+    { key: "intake", label: "Intake answers", render: clientAnswers },
+    { key: "messages", label: "Messages", render: clientMessages },
+    { key: "past", label: "Past years", render: clientPastYears },
+  ];
+
+  function clientTimeline(box, data) {
+    box.appendChild(timelineList(data.timeline.map(function (t) {
+      if (t.kind === "message") {
+        return { kind: "message", at: t.at, text: (t.from === "client" ? "Client" : "You") + (t.caseTitle ? " (" + t.caseTitle + ")" : "") + ": " + t.body };
+      }
+      return { kind: t.type, at: t.at, text: (t.caseTitle ? t.caseTitle + ": " : "") + eventText(t) };
+    })));
+  }
+
+  function clientAnswers(box, data) {
+    var forms = data.intakes.map(function (i) { return { kind: "intake", doc: i, at: i.createdAt }; })
+      .concat(data.consultations.map(function (c) { return { kind: "consult", doc: c, at: c.createdAt }; }))
+      .sort(function (a, b) { return new Date(b.at) - new Date(a.at); });
+    var list = el("ul", "intake-list");
+    forms.forEach(function (f) {
+      var card = f.kind === "intake" ? intakeCard(f.doc) : consultationCard(f.doc);
+      if (f.doc.archivedAt) {
+        card.classList.add("replaced");
+        card.insertBefore(el("p", "notice warning", "Replaced by a newer form on " + formatDate(f.doc.archivedAt) + ". Kept for history."), card.children[1] || null);
+      }
+      list.appendChild(card);
+    });
+    if (!forms.length) list.appendChild(el("li", "empty", "This client has not sent an intake form or consultation request yet."));
+    box.appendChild(list);
+    if (data.comments.length) {
+      box.appendChild(el("h3", null, "Your comments to the client"));
+      var comments = el("ul", "comment-list");
+      data.comments.forEach(function (c) {
+        var li = el("li", "comment");
+        li.appendChild(el("p", null, c.body));
+        li.appendChild(el("small", "muted", formatDateTime(c.createdAt)));
+        comments.appendChild(li);
+      });
+      box.appendChild(comments);
+    }
+  }
+
+  function clientMessages(box, data) {
+    var list = el("ul", "intake-list");
+    data.cases.forEach(function (k) {
+      var item = el("li", "intake-item");
+      var head = el("header");
+      var title = el("div");
+      title.appendChild(caseLink(k));
+      title.appendChild(el("small", null, SOURCE_LABELS[k.source] + ", opened " + formatDate(k.createdAt)));
+      head.appendChild(title);
+      head.appendChild(statusBadge(k.status));
+      item.appendChild(head);
+      var wrap = el("div", "thread-toggle");
+      var open = el("button", "pill", "Open messages");
+      open.type = "button";
+      wrap.appendChild(open);
+      wrap.appendChild(caseBadges(k));
+      open.addEventListener("click", function () {
+        var chat = openThread(k, k.title);
+        wrap.replaceWith(chat.node);
+        chat.start();
+      });
+      item.appendChild(wrap);
+      list.appendChild(item);
+    });
+    if (!data.cases.length) list.appendChild(el("li", "empty", "No cases yet, so no conversations. Open a case to message this client."));
+    box.appendChild(list);
+  }
+
+  function clientPastYears(box, data) {
+    var years = {};
+    data.cases.forEach(function (k) {
+      var key = k.taxYear ? String(k.taxYear) : "No tax year";
+      (years[key] = years[key] || []).push(k);
+    });
+    var keys = Object.keys(years).sort().reverse();
+    if (!keys.length) box.appendChild(emptyState("No cases yet. Past tax years show up here once this client has cases."));
+    keys.forEach(function (year) {
+      box.appendChild(el("h3", null, year));
+      var list = el("ul", "case-list");
+      years[year].forEach(function (k) {
+        var li = el("li");
+        li.appendChild(caseLink(k));
+        li.appendChild(statusBadge(k.status));
+        li.appendChild(el("small", "muted", k.closedAt ? "closed " + formatDate(k.closedAt) : "opened " + formatDate(k.createdAt)));
+        li.appendChild(caseBadges(k));
+        list.appendChild(li);
+      });
+      box.appendChild(list);
+    });
+  }
+
+  // A contact field that saves on change: PATCH /admin/clients/:id.
+  function clientField(client, key, input, flag, toValue, onSaved) {
+    input.addEventListener("change", function () {
+      var body = {};
+      body[key] = toValue ? toValue(input) : input.value;
+      input.disabled = true;
+      autoSave(flag, api("/admin/clients/" + client.id, { method: "PATCH", body: body })).then(function (data) {
+        Object.assign(client, data.client);
+        if (onSaved) onSaved(data.client);
+      }, function () {
+        if (input.type === "checkbox") input.checked = Boolean(client[key]);
+        else input.value = key === "tags" ? (client.tags || []).join(", ") : client[key] || "";
+      }).then(function () { input.disabled = false; });
+    });
+    return input;
+  }
+
+  function loadClient(id, current, tab) {
     var box = document.getElementById("client-view");
     loading(box);
-    return Promise.all([api("/admin/clients/" + id), api("/admin/cases" + query({ client: id, archived: true, tests: true, limit: 100 }))]).then(function (res) {
+    return api("/admin/clients/" + id).then(function (data) {
       if (current !== routeId) return;
-      var data = res[0];
       var c = data.client;
       document.getElementById("view-title").textContent = c.name;
+      document.title = c.name + " | 818 Accounting Serve";
       box.textContent = "";
-      var info = el("div", "client-info");
-      info.appendChild(mailLink(c.email));
-      if (c.createdAt) info.appendChild(el("span", null, "Joined " + formatDate(c.createdAt)));
-      info.appendChild(accountBadge(c));
-      box.appendChild(info);
-      box.appendChild(el("h2", null, "Cases"));
+
+      var badges = el("div", "client-info");
+      badges.appendChild(accountBadge(c));
+      if (c.isTest) badges.appendChild(el("span", "badge test", "Test record"));
+      if (c.createdAt) badges.appendChild(el("span", "muted", "Joined " + formatDate(c.createdAt)));
+      box.appendChild(badges);
+
+      // Contact details, each saved as it changes.
+      var contact = el("div", "case-controls");
+      function text(key, label, type, max) {
+        var input = el("input", "text-input");
+        input.type = type || "text";
+        input.maxLength = max;
+        input.value = c[key] || "";
+        var flag = saveFlag();
+        contact.appendChild(fieldWrap(label, clientField(c, key, input, flag, null, key === "name" ? function (u) {
+          document.getElementById("view-title").textContent = u.name;
+        } : null), flag));
+      }
+      text("name", "Name", "text", 100);
+      text("email", "Email", "email", 254);
+      text("phone", "Phone", "tel", 25);
+      var fromConsult = data.consultations.filter(function (k) { return k.answers.phone; })[0];
+      if (!c.phone && fromConsult) contact.querySelector('input[type="tel"]').placeholder = fromConsult.answers.phone + " (from consultation)";
+      var tags = el("input", "text-input");
+      tags.value = (c.tags || []).join(", ");
+      tags.placeholder = "vip, rental, ...";
+      var tFlag = saveFlag();
+      contact.appendChild(fieldWrap("Tags", clientField(c, "tags", tags, tFlag, function (input) {
+        return input.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean);
+      }), tFlag));
+      var testLabel = el("label", "tool-check");
+      var testBox = el("input");
+      testBox.type = "checkbox";
+      testBox.checked = c.isTest;
+      var testFlag = saveFlag();
+      clientField(c, "isTest", testBox, testFlag, function (input) { return input.checked; });
+      testLabel.appendChild(testBox);
+      testLabel.appendChild(el("span", null, "Test record (hidden from lists)"));
+      testLabel.appendChild(testFlag);
+      contact.appendChild(testLabel);
+      box.appendChild(contact);
+
+      // Actions, each behind a confirmation.
+      var actions = el("div", "row-actions client-actions");
+      var aFlag = saveFlag();
+      var openCase = el("button", "pill", "Open a case");
+      openCase.type = "button";
+      openCase.disabled = Boolean(c.archivedAt);
+      openCase.addEventListener("click", function () { newCaseForm(box, null, c); });
+      actions.appendChild(openCase);
+      var block = el("button", "mini-button", c.blocked ? "Unblock" : "Block");
+      block.type = "button";
+      block.addEventListener("click", function () {
+        var blocking = !c.blocked;
+        (blocking ? confirmDialog("Block " + c.name + "?", "They are logged out now and cannot log in until you unblock them. Nothing is deleted.", { confirm: "Block" }) : Promise.resolve(true)).then(function (yes) {
+          if (!yes) return;
+          autoSave(aFlag, api("/admin/clients/" + c.id, { method: "PATCH", body: { blocked: blocking } })).then(function () { route(); }, function () {});
+        });
+      });
+      actions.appendChild(block);
+      var archive = el("button", "mini-button", c.archivedAt ? "Restore" : "Archive");
+      archive.type = "button";
+      archive.addEventListener("click", function () {
+        var archiving = !c.archivedAt;
+        (archiving ? confirmDialog("Archive " + c.name + "?", "They are logged out and hidden from your lists. Their forms, cases and messages are kept, and you can restore them from Clients with Show archived.", { confirm: "Archive" }) : Promise.resolve(true)).then(function (yes) {
+          if (!yes) return;
+          autoSave(aFlag, api("/admin/clients/" + c.id, { method: "PATCH", body: { archived: archiving } })).then(function () { route(); }, function () {});
+        });
+      });
+      actions.appendChild(archive);
+      var purge = el("button", "mini-button danger", "Permanently delete");
+      purge.type = "button";
+      purge.addEventListener("click", function () {
+        confirmDialog("Permanently delete " + c.name + "?",
+          "Only for a client's request to remove their data. This deletes their account, every form, case, message, note, task and document request, and cannot be undone. To just hide them, use Archive.",
+          { typed: c.email, confirm: "Delete forever", danger: true }).then(function (typed) {
+          if (!typed) return;
+          autoSave(aFlag, api("/admin/clients/" + c.id, { method: "DELETE", body: { confirm: typed } })).then(function () {
+            location.hash = "#clients";
+          }, function () {});
+        });
+      });
+      actions.appendChild(purge);
+      actions.appendChild(aFlag);
+      box.appendChild(actions);
+
+      // Open cases at a glance.
+      var active = data.cases.filter(function (k) { return !k.archivedAt && ["closed", "declined"].indexOf(k.status) === -1; });
+      box.appendChild(el("h2", null, "Active cases"));
       var list = el("ul", "case-list");
-      res[1].cases.forEach(function (k) {
+      active.forEach(function (k) {
         var li = el("li");
         li.appendChild(caseLink(k));
         li.appendChild(statusBadge(k.status));
         li.appendChild(caseBadges(k));
         list.appendChild(li);
       });
-      if (!res[1].cases.length) list.appendChild(el("li", "empty", "No cases yet."));
+      if (!active.length) list.appendChild(el("li", "empty", "No active cases. Use Open a case to start one."));
       box.appendChild(list);
+
+      // Tabs.
+      var current_tab = CLIENT_TABS.filter(function (t) { return t.key === tab; })[0] || CLIENT_TABS[0];
+      var tabs = el("nav", "filters client-tabs");
+      tabs.setAttribute("aria-label", "Client file");
+      CLIENT_TABS.forEach(function (t) {
+        var a = el("a", null, t.label);
+        a.href = "#client/" + c.id + "/" + t.key;
+        if (t === current_tab) a.setAttribute("aria-current", "page");
+        tabs.appendChild(a);
+      });
+      box.appendChild(tabs);
+      var panel = el("div", "client-tab");
+      box.appendChild(panel);
+      current_tab.render(panel, data, c);
     }, function (err) {
       if (current !== routeId) return;
       box.textContent = "";
       throw err;
     });
   }
+
+  // Settings: blocked clients, with Unblock.
+  SETTINGS_SECTIONS.push({ order: 30, render: function (box) {
+    var section = settingsSection("Blocked clients", "Blocked clients cannot log in. Unblock to let them back in; nothing was deleted.");
+    box.appendChild(section);
+    var list = el("ul", "case-list");
+    section.appendChild(list);
+    return fetchClients(true).then(function (clients) {
+      var blocked = clients.filter(function (c) { return c.blocked; });
+      blocked.forEach(function (c) {
+        var li = el("li");
+        li.appendChild(clientLink(c));
+        li.appendChild(mailLink(c.email));
+        var flag = saveFlag();
+        var unblock = el("button", "mini-button", "Unblock");
+        unblock.type = "button";
+        unblock.addEventListener("click", function () {
+          unblock.disabled = true;
+          autoSave(flag, api("/admin/clients/" + c.id, { method: "PATCH", body: { blocked: false } })).then(function () {
+            li.remove();
+            if (!list.children.length) list.appendChild(el("li", "empty", "No blocked clients."));
+          }, function () { unblock.disabled = false; });
+        });
+        li.appendChild(unblock);
+        li.appendChild(flag);
+        list.appendChild(li);
+      });
+      if (!blocked.length) list.appendChild(el("li", "empty", "No blocked clients."));
+    });
+  } });
 
   // ---------- Dashboard ----------
   var COUNTERS = [
@@ -1271,8 +1535,6 @@
   }
 
   // ---------- Settings ----------
-  // Each section is function (box) returning a promise; later sections add theirs.
-  var SETTINGS_SECTIONS = [];
 
   function settingsSection(title, hint) {
     var section = el("section", "settings-section");
@@ -1317,7 +1579,7 @@
     return item;
   }
 
-  SETTINGS_SECTIONS.push(function (box) {
+  SETTINGS_SECTIONS.push({ order: 10, render: function (box) {
     var section = settingsSection("Reply templates", "Insert these from the message box in the Inbox or on a case. Placeholders: {{first_name}}, {{name}}, {{tax_year}}, {{case_title}}.");
     box.appendChild(section);
     var list = el("ul", "template-list");
@@ -1371,14 +1633,14 @@
       });
       empty();
     });
-  });
+  } });
 
   function loadSettings(arg, current) {
     var box = document.getElementById("settings-body");
     box.textContent = "";
     var chain = Promise.resolve();
-    SETTINGS_SECTIONS.forEach(function (section) {
-      chain = chain.then(function () { if (current === routeId) return section(box); });
+    SETTINGS_SECTIONS.slice().sort(function (a, b) { return a.order - b.order; }).forEach(function (section) {
+      chain = chain.then(function () { if (current === routeId) return section.render(box); });
     });
     return chain;
   }
@@ -1391,7 +1653,6 @@
     case: { title: "Case", nav: "cases", load: loadCase, needsId: true },
     clients: { title: "Clients", nav: "clients", load: loadClients },
     client: { title: "Client", nav: "clients", load: loadClient, needsId: true },
-    access: { title: "Delete and block clients", nav: "access", load: loadAccess },
     calendar: { title: "Calendar", nav: "calendar", load: loadCalendar },
     settings: { title: "Settings", nav: "settings", load: loadSettings },
   };
@@ -1409,6 +1670,7 @@
     var h = parseHash();
     // Old links: #intakes and #manage now live in Cases.
     if (h.view === "intakes" || h.view === "manage") h.view = "cases";
+    if (h.view === "access") h.view = "settings";
     var spec = VIEWS[h.view];
     if (h.view === "inbox" && h.id && !/^[a-f0-9]{24}$/.test(h.id)) h.id = null;
     if (!spec || (spec.needsId && !/^[a-f0-9]{24}$/.test(h.id || ""))) {
