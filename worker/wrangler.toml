@@ -19,6 +19,10 @@ new_sqlite_classes = ["IntakeRoom"]
 
 [vars]
 MONGODB_DB = "accounting_app"
+# Client email notifications (src/email.js). The sender's domain must be
+# verified in Resend; the API key is the RESEND_API_KEY Worker secret.
+EMAIL_FROM = "818 Accounting Serve <notifications@818accountingserve.com>"
+PORTAL_URL = "https://818accountingserve.com/pages/dashboard.html"
 
 # Secrets are not stored here. Set them once with:
 #   npx wrangler secret put GEMINI_API_KEY
