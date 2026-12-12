@@ -1,0 +1,1030 @@
+// 818 Accounting Serve: Garo's admin page (pages/admin.html). Loaded after
+// main.js, chat.js and portal.js, whose helpers it uses. The API checks every
+// permission; this page only decides what to show.
+//
+// Views are picked by the address's #hash: #view, #view/<id>, #view/<id>/<tab>
+// and an optional ?query (for example #cases?queue=waiting_on_me). Every
+// change Garo makes is sent to the API the moment he makes it; a "Saving..."
+// / "Saved" note beside it says how it went.
+(function () {
+  var admin = document.getElementById("admin");
+  if (!admin) return;
+
+  // Keep in sync with CASE_STATUSES in worker/src/cases.js.
+  var STATUS_LABELS = {
+    new: "New",
+    contacted: "Contacted",
+    consult_booked: "Consult booked",
+    docs_needed: "Docs needed",
+    in_progress: "In progress",
+    solution_delivered: "Solution delivered",
+    closed: "Closed",
+    on_hold: "On hold",
+    declined: "Declined",
+  };
+  var CASE_STATUSES = Object.keys(STATUS_LABELS);
+  var PRIORITY_LABELS = { low: "Low", normal: "Normal", high: "High" };
+  var SOURCE_LABELS = { intake_form: "Intake form", free_consultation: "Free consultation", manual: "Added by Garo" };
+  var QUEUE_LABELS = {
+    "": "All open and closed",
+    new: "New requests",
+    waiting_on_me: "Waiting on me",
+    waiting_on_client: "Waiting on client",
+    docs_missing: "Docs missing",
+    solutions_due: "Solutions due",
+  };
+
+  var openChats = [];
+  var routeId = 0;
+  var hashParams = new URLSearchParams("");
+
+  // ---------- Small helpers ----------
+  function stopChats() {
+    openChats.forEach(function (chat) { chat.stop(); });
+    openChats = [];
+  }
+
+  function clientLink(client, text) {
+    if (!client || !client.id) return el("span", null, text || (client && client.name) || "Deleted account");
+    var a = el("a", "client-link", text || client.name);
+    a.href = "#client/" + client.id;
+    return a;
+  }
+
+  function caseLink(c, text) {
+    var a = el("a", "client-link", text || c.title);
+    a.href = "#case/" + c.id;
+    return a;
+  }
+
+  function mailLink(email) {
+    var a = el("a", null, email);
+    a.href = "mailto:" + email;
+    return a;
+  }
+
+  function telLink(phone) {
+    var a = el("a", null, phone);
+    a.href = "tel:" + phone.replace(/[^0-9+]/g, "");
+    return a;
+  }
+
+  function ageText(iso) {
+    if (!iso) return "";
+    var days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
+    if (days <= 0) {
+      var hours = Math.floor((Date.now() - new Date(iso).getTime()) / 3600000);
+      return hours <= 0 ? "Just now" : hours + (hours === 1 ? " hour" : " hours");
+    }
+    return days + (days === 1 ? " day" : " days");
+  }
+
+  function statusBadge(status) {
+    return el("span", "badge status-" + status, STATUS_LABELS[status] || status);
+  }
+
+  function caseBadges(c) {
+    var wrap = el("span", "case-badges");
+    if (c.clientWaiting) wrap.appendChild(el("span", "badge waiting", "Client waiting"));
+    if (c.unread) wrap.appendChild(el("span", "badge unread", c.unread + " unread"));
+    if (c.priority === "high") wrap.appendChild(el("span", "badge priority-high", "High priority"));
+    if (c.docsMissing) wrap.appendChild(el("span", "badge docs", c.docsMissing + " docs missing"));
+    if (c.isTest) wrap.appendChild(el("span", "badge test", "Test"));
+    if (c.archivedAt) wrap.appendChild(el("span", "badge archived", "Archived"));
+    return wrap;
+  }
+
+  function query(params) {
+    var parts = Object.keys(params).filter(function (k) { return params[k] !== "" && params[k] != null && params[k] !== false; })
+      .map(function (k) { return encodeURIComponent(k) + "=" + encodeURIComponent(params[k] === true ? "1" : params[k]); });
+    return parts.length ? "?" + parts.join("&") : "";
+  }
+
+  // A <select> of labelled choices.
+  function selectBox(labels, value, ariaLabel, className) {
+    var select = el("select", className || "stage-select");
+    select.setAttribute("aria-label", ariaLabel);
+    Object.keys(labels).forEach(function (key) {
+      var option = el("option", null, labels[key]);
+      option.value = key;
+      option.selected = key === value;
+      select.appendChild(option);
+    });
+    return select;
+  }
+
+  function emptyState(text, action) {
+    var box = el("div", "empty-state");
+    box.appendChild(el("p", null, text));
+    if (action) box.appendChild(action);
+    return box;
+  }
+
+  function loading(box) {
+    box.textContent = "";
+    box.appendChild(el("p", "muted", "Loading..."));
+  }
+
+  // ---------- Saving as you go ----------
+  function saveFlag() {
+    var flag = el("span", "save-flag");
+    flag.setAttribute("role", "status");
+    return flag;
+  }
+
+  function autoSave(flag, request) {
+    flag.className = "save-flag saving";
+    flag.textContent = "Saving...";
+    return request.then(function (data) {
+      flag.className = "save-flag saved";
+      flag.textContent = "Saved";
+      return data;
+    }, function (err) {
+      flag.className = "save-flag failed";
+      flag.textContent = "Not saved: " + err.message;
+      throw err;
+    });
+  }
+
+  // A control that saves one field of a case as soon as it changes, then
+  // calls onSaved with the updated case. Puts the old value back on failure.
+  function caseField(c, field, control, flag, onSaved) {
+    control.addEventListener("change", function () {
+      var previous = c[field] == null ? "" : c[field];
+      var value = control.value;
+      if (value === previous) return;
+      var body = {};
+      body[field] = field === "deadline" && !value ? null : value;
+      control.disabled = true;
+      autoSave(flag, api("/admin/cases/" + c.id, { method: "PATCH", body: body })).then(function (data) {
+        Object.assign(c, data.case);
+        if (onSaved) onSaved(data.case);
+      }, function () {
+        control.value = previous;
+      }).then(function () {
+        control.disabled = false;
+      });
+    });
+    return control;
+  }
+
+  function fieldWrap(labelText, control, flag) {
+    var wrap = el("label", "auto-field");
+    if (labelText) wrap.appendChild(el("span", "field-label", labelText));
+    wrap.appendChild(control);
+    if (flag) wrap.appendChild(flag);
+    return wrap;
+  }
+
+  // ---------- Cases: board and list ----------
+  var caseState = { mode: "board", q: "", priority: "", source: "", queue: "", status: "", tests: false, archived: false, sort: "newest" };
+  var casesTimer = null;
+
+  function casesQuery(extra) {
+    var p = {
+      q: caseState.q.trim(),
+      priority: caseState.priority,
+      source: caseState.source,
+      queue: caseState.queue,
+      tests: caseState.tests,
+      archived: caseState.archived,
+    };
+    if (caseState.mode === "list") {
+      p.status = caseState.status;
+      p.sort = caseState.sort;
+    }
+    return query(Object.assign(p, extra || {}));
+  }
+
+  function buildCaseTools(box, reload) {
+    var tools = el("div", "case-tools");
+
+    var modes = el("div", "filters view-toggle");
+    modes.setAttribute("role", "group");
+    modes.setAttribute("aria-label", "Show cases as");
+    [["board", "Board"], ["list", "List"]].forEach(function (m) {
+      var b = el("button", null, m[1]);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(caseState.mode === m[0]));
+      b.addEventListener("click", function () {
+        caseState.mode = m[0];
+        reload();
+      });
+      modes.appendChild(b);
+    });
+    tools.appendChild(modes);
+
+    var search = el("input");
+    search.type = "search";
+    search.placeholder = "Search name, email, phone or title";
+    search.setAttribute("aria-label", "Search cases");
+    search.value = caseState.q;
+    search.addEventListener("input", function () {
+      caseState.q = search.value;
+      clearTimeout(casesTimer);
+      casesTimer = setTimeout(reload, 300);
+    });
+    tools.appendChild(search);
+
+    function filterSelect(key, labels, aria) {
+      var s = selectBox(labels, caseState[key], aria, "tool-select");
+      s.addEventListener("change", function () {
+        caseState[key] = s.value;
+        reload();
+      });
+      tools.appendChild(s);
+    }
+    filterSelect("queue", QUEUE_LABELS, "Show");
+    filterSelect("source", Object.assign({ "": "Any source" }, SOURCE_LABELS), "Source");
+    filterSelect("priority", Object.assign({ "": "Any priority" }, PRIORITY_LABELS), "Priority");
+    if (caseState.mode === "list") filterSelect("status", Object.assign({ "": "Any status" }, STATUS_LABELS), "Status");
+
+    function check(key, text) {
+      var label = el("label", "tool-check");
+      var input = el("input");
+      input.type = "checkbox";
+      input.checked = caseState[key];
+      input.addEventListener("change", function () {
+        caseState[key] = input.checked;
+        reload();
+      });
+      label.appendChild(input);
+      label.appendChild(el("span", null, text));
+      tools.appendChild(label);
+    }
+    check("tests", "Show test records");
+    check("archived", "Show archived");
+
+    var add = el("button", "pill", "New case");
+    add.type = "button";
+    add.addEventListener("click", function () { newCaseForm(box, reload); });
+    tools.appendChild(add);
+    return tools;
+  }
+
+  // A small form to open a case by hand for an existing client.
+  function newCaseForm(box, reload, presetClient) {
+    var old = document.getElementById("new-case-form");
+    if (old) { old.remove(); return; }
+    var form = el("form", "form inline-form");
+    form.id = "new-case-form";
+    var error = el("p", "portal-error");
+    error.setAttribute("role", "alert");
+    var clientSelect = el("select");
+    clientSelect.name = "clientId";
+    clientSelect.required = true;
+    var title = el("input");
+    title.name = "title";
+    title.required = true;
+    title.maxLength = 200;
+    title.placeholder = "For example: 2025 amended return";
+    var priority = selectBox(PRIORITY_LABELS, "normal", "Priority");
+    form.appendChild(fieldWrap("Client", clientSelect));
+    form.appendChild(fieldWrap("Title", title));
+    form.appendChild(fieldWrap("Priority", priority));
+    var submit = el("button", "pill", "Open case");
+    submit.type = "submit";
+    form.appendChild(submit);
+    form.appendChild(error);
+    box.insertBefore(form, box.children[1] || null);
+    function fill(clients) {
+      clients.filter(function (c) { return !c.archived; }).forEach(function (c) {
+        var o = el("option", null, c.name + " (" + c.email + ")");
+        o.value = c.id;
+        o.selected = presetClient && presetClient.id === c.id;
+        clientSelect.appendChild(o);
+      });
+      if (!clientSelect.options.length) error.textContent = "There are no client accounts yet.";
+    }
+    if (presetClient) fill([presetClient]);
+    else fetchClients().then(fill, function (err) { error.textContent = err.message; });
+    title.focus();
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      submit.disabled = true;
+      error.textContent = "";
+      api("/admin/cases", { method: "POST", body: { clientId: clientSelect.value, title: title.value, priority: priority.value } }).then(function (data) {
+        location.hash = "#case/" + data.case.id;
+      }, function (err) {
+        error.textContent = err.message;
+        submit.disabled = false;
+      });
+    });
+  }
+
+  function loadCases(arg, current) {
+    var box = document.getElementById("cases-body");
+    if (hashParams.get("queue") != null) {
+      caseState.queue = QUEUE_LABELS[hashParams.get("queue")] ? hashParams.get("queue") : "";
+      caseState.mode = hashParams.get("mode") === "board" ? "board" : "list";
+      hashParams = new URLSearchParams("");
+    }
+    function reload() {
+      var focused = document.activeElement && document.activeElement.type === "search";
+      box.textContent = "";
+      box.appendChild(buildCaseTools(box, reload));
+      var area = el("div", "cases-area");
+      box.appendChild(area);
+      if (focused) {
+        var s = box.querySelector("input[type=search]");
+        s.focus();
+        s.setSelectionRange(s.value.length, s.value.length);
+      }
+      loading(area);
+      return (caseState.mode === "board" ? renderBoard(area, current) : renderList(area, current, 0)).catch(function (err) {
+        area.textContent = "";
+        area.appendChild(el("p", "portal-error", err.message));
+      });
+    }
+    return reload();
+  }
+
+  function caseCard(c, onMove) {
+    var card = el("li", "case-card" + (c.priority === "high" ? " high" : ""));
+    card.draggable = true;
+    card.tabIndex = 0;
+    card.dataset.id = c.id;
+    card.setAttribute("aria-describedby", "board-help");
+    var top = el("div", "case-card-top");
+    top.appendChild(caseLink(c, c.client ? c.client.name : c.title));
+    top.appendChild(el("small", "muted", ageText(c.createdAt)));
+    card.appendChild(top);
+    card.appendChild(el("p", "case-card-title", c.title + " · " + SOURCE_LABELS[c.source]));
+    if (c.helpWanted && c.helpWanted.length) card.appendChild(el("p", "case-card-help", c.helpWanted.join(", ")));
+    var badges = caseBadges(c);
+    if (badges.childNodes.length) card.appendChild(badges);
+    var flag = saveFlag();
+    card.appendChild(flag);
+    card.addEventListener("dragstart", function (e) {
+      e.dataTransfer.setData("text/plain", c.id);
+      e.dataTransfer.effectAllowed = "move";
+      card.classList.add("dragging");
+    });
+    card.addEventListener("dragend", function () { card.classList.remove("dragging"); });
+    // Left and right arrows move the card to the previous or next column.
+    card.addEventListener("keydown", function (e) {
+      if (e.target !== card || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+      e.preventDefault();
+      var i = CASE_STATUSES.indexOf(c.status) + (e.key === "ArrowRight" ? 1 : -1);
+      if (i >= 0 && i < CASE_STATUSES.length) onMove(c, CASE_STATUSES[i], true);
+    });
+    card._flag = flag;
+    return card;
+  }
+
+  function renderBoard(area, current) {
+    return api("/admin/cases" + casesQuery({ limit: 200, sort: "oldest" })).then(function (data) {
+      if (current !== routeId) return;
+      area.textContent = "";
+      var help = el("p", "comments-hint", "Drag a card to another column to change its status, or focus a card and press the left or right arrow key. Changes save right away.");
+      help.id = "board-help";
+      area.appendChild(help);
+      if (data.total > data.cases.length) area.appendChild(el("p", "notice warning", "Showing the oldest " + data.cases.length + " of " + data.total + " cases. Narrow the filters to see the rest."));
+      var board = el("div", "board");
+      var columns = {};
+      var byId = {};
+      CASE_STATUSES.forEach(function (status) {
+        var col = el("section", "board-col");
+        col.setAttribute("aria-label", STATUS_LABELS[status]);
+        var head = el("h3", null, STATUS_LABELS[status] + " ");
+        var count = el("span", "board-count", "0");
+        head.appendChild(count);
+        col.appendChild(head);
+        var list = el("ul", "board-list");
+        col.appendChild(list);
+        col.addEventListener("dragover", function (e) {
+          e.preventDefault();
+          col.classList.add("drop");
+        });
+        col.addEventListener("dragleave", function () { col.classList.remove("drop"); });
+        col.addEventListener("drop", function (e) {
+          e.preventDefault();
+          col.classList.remove("drop");
+          var c = byId[e.dataTransfer.getData("text/plain")];
+          if (c && c.status !== status) move(c, status, false);
+        });
+        columns[status] = { list: list, count: count };
+        board.appendChild(col);
+      });
+      function recount() {
+        CASE_STATUSES.forEach(function (s) {
+          var n = columns[s].list.querySelectorAll(".case-card").length;
+          columns[s].count.textContent = String(n);
+          var empty = columns[s].list.querySelector(".board-empty");
+          if (!n && !empty) columns[s].list.appendChild(el("li", "board-empty", "Nothing here"));
+          if (n && empty) empty.remove();
+        });
+      }
+      function move(c, status, keepFocus) {
+        var card = area.querySelector('.case-card[data-id="' + c.id + '"]');
+        var from = c.status;
+        columns[status].list.appendChild(card);
+        c.status = status;
+        recount();
+        if (keepFocus) card.focus();
+        autoSave(card._flag, api("/admin/cases/" + c.id, { method: "PATCH", body: { status: status } })).catch(function () {
+          c.status = from;
+          columns[from].list.appendChild(card);
+          recount();
+          if (keepFocus) card.focus();
+        });
+      }
+      data.cases.forEach(function (c) {
+        byId[c.id] = c;
+        columns[c.status].list.appendChild(caseCard(c, move));
+      });
+      recount();
+      area.appendChild(board);
+      if (!data.total) area.appendChild(emptyState("No cases match these filters. New intake forms and consultation requests appear here automatically, or open one with New case."));
+    });
+  }
+
+  var LIST_SORTS = { newest: "Newest first", oldest: "Oldest first", updated: "Recently updated", deadline: "Deadline", waiting: "Client waiting first" };
+
+  function renderList(area, current, offset) {
+    return api("/admin/cases" + casesQuery({ limit: 50, offset: offset })).then(function (data) {
+      if (current !== routeId) return;
+      if (!offset) {
+        area.textContent = "";
+        var sortRow = el("div", "sheet-tools");
+        var sort = selectBox(LIST_SORTS, caseState.sort, "Sort cases", "tool-select");
+        sort.addEventListener("change", function () {
+          caseState.sort = sort.value;
+          renderList(area, routeId, 0);
+        });
+        sortRow.appendChild(sort);
+        sortRow.appendChild(el("span", "sheet-count", data.total + (data.total === 1 ? " case" : " cases")));
+        area.appendChild(sortRow);
+        var wrap = el("div", "sheet-wrap");
+        var table = el("table", "sheet case-sheet");
+        var head = el("thead");
+        var tr = el("tr");
+        ["Client", "Case", "Source", "Wants help with", "Status", "Priority", "Deadline", "Age", ""].forEach(function (h) { tr.appendChild(el("th", null, h)); });
+        head.appendChild(tr);
+        table.appendChild(head);
+        table.appendChild(el("tbody"));
+        wrap.appendChild(table);
+        area.appendChild(wrap);
+      }
+      var body = area.querySelector(".case-sheet tbody");
+      data.cases.forEach(function (c) { body.appendChild(caseRow(c)); });
+      if (!data.total) {
+        var tr2 = el("tr");
+        var td = el("td", "empty-row", "No cases match these filters. Try Show: All, or clear the search.");
+        td.colSpan = 9;
+        tr2.appendChild(td);
+        body.appendChild(tr2);
+      }
+      var more = area.querySelector(".load-more");
+      if (more) more.remove();
+      if (data.nextOffset != null) {
+        more = el("button", "mini-button load-more", "Load more");
+        more.type = "button";
+        more.addEventListener("click", function () { renderList(area, current, data.nextOffset); });
+        area.appendChild(more);
+      }
+    });
+  }
+
+  function caseRow(c) {
+    var tr = el("tr");
+    if (c.archivedAt) tr.className = "is-blocked";
+    function td(content) {
+      var cell = el("td");
+      if (content == null || content === "") cell.appendChild(el("span", "muted", "None"));
+      else if (typeof content === "string") cell.textContent = content;
+      else cell.appendChild(content);
+      tr.appendChild(cell);
+      return cell;
+    }
+    td(c.client ? clientLink(c.client) : "Deleted account");
+    td(caseLink(c));
+    td(SOURCE_LABELS[c.source]);
+    td((c.helpWanted || []).join(", "));
+    var statusFlag = saveFlag();
+    var status = caseField(c, "status", selectBox(STATUS_LABELS, c.status, "Status for " + c.title), statusFlag);
+    td(fieldWrap(null, status, statusFlag));
+    var prFlag = saveFlag();
+    td(fieldWrap(null, caseField(c, "priority", selectBox(PRIORITY_LABELS, c.priority, "Priority for " + c.title), prFlag), prFlag));
+    var dlFlag = saveFlag();
+    var dl = el("input", "deadline-input");
+    dl.type = "date";
+    dl.value = c.deadline || "";
+    dl.setAttribute("aria-label", "Deadline for " + c.title);
+    td(fieldWrap(null, caseField(c, "deadline", dl, dlFlag), dlFlag));
+    td(ageText(c.createdAt));
+    td(caseBadges(c));
+    return tr;
+  }
+
+  // ---------- One case ----------
+  var EVENT_TEXT = {
+    created: function (e) { return e.payload.source === "manual" ? "Case opened" : "Request received" + (e.payload.backfilled ? " (from before cases existed)" : ""); },
+    status_changed: function (e) { return "Status: " + (STATUS_LABELS[e.payload.from] || e.payload.from) + " → " + (STATUS_LABELS[e.payload.to] || e.payload.to); },
+    priority_changed: function (e) { return "Priority: " + PRIORITY_LABELS[e.payload.to]; },
+    deadline_changed: function (e) { return e.payload.to ? "Deadline set to " + formatDay(e.payload.to) : "Deadline cleared"; },
+    title_changed: function (e) { return "Renamed to " + e.payload.to; },
+    upload_link_changed: function (e) { return e.payload.set ? "Upload link set" : "Upload link removed"; },
+    archived: function (e) { return "Archived" + (e.payload.reason ? " (" + e.payload.reason + ")" : ""); },
+    restored: function () { return "Restored"; },
+    intake_edited: function () { return "Client edited the intake form"; },
+    message_sent: function (e) { return e.payload.from === "client" ? "Client sent a message" : e.payload.automated ? "Automatic message sent" : "You sent a message"; },
+    notification_sent: function () { return "Client emailed: new message waiting"; },
+    note_added: function () { return "Note added"; },
+    task_added: function (e) { return "Task added: " + (e.payload.title || ""); },
+    task_done: function (e) { return "Task done: " + (e.payload.title || ""); },
+    doc_requested: function (e) { return "Document requested: " + e.payload.label; },
+    doc_sent: function (e) { return "Client says they sent: " + e.payload.label; },
+    doc_accepted: function (e) { return "Document accepted: " + e.payload.label; },
+    doc_rejected: function (e) { return "Document sent back: " + e.payload.label; },
+    doc_reminder: function () { return "Reminder about documents sent"; },
+    checklist_applied: function (e) { return "Checklist applied: " + e.payload.name; },
+  };
+
+  function eventText(e) {
+    return EVENT_TEXT[e.type] ? EVENT_TEXT[e.type](e) : e.type;
+  }
+
+  function timelineList(items) {
+    var list = el("ol", "timeline");
+    if (!items.length) list.appendChild(el("li", "empty", "Nothing yet."));
+    items.forEach(function (item) {
+      var li = el("li", "timeline-item " + (item.kind || ""));
+      li.appendChild(el("span", "timeline-text", item.text));
+      li.appendChild(el("small", "muted", formatDateTime(item.at)));
+      list.appendChild(li);
+    });
+    return list;
+  }
+
+  // Sections other phases add to the case page: function (box, data, refresh).
+  var CASE_SECTIONS = [];
+
+  function openThread(c, about) {
+    var name = c.client ? c.client.name : "the client";
+    function markRead() {
+      api("/admin/cases/" + c.id + "/read", { method: "POST", body: {} }).catch(function () {});
+    }
+    var chat = messagesSection(c.thread, "garo", name, about, { onMessage: markRead });
+    openChats.push(chat);
+    markRead();
+    return chat;
+  }
+
+  function loadCase(id, current) {
+    var box = document.getElementById("case-body");
+    loading(box);
+    return api("/admin/cases/" + id).then(function (data) {
+      if (current !== routeId) return;
+      var c = data.case;
+      document.getElementById("view-title").textContent = c.title;
+      document.title = c.title + " | 818 Accounting Serve";
+      box.textContent = "";
+
+      var info = el("div", "client-info");
+      if (c.client) {
+        info.appendChild(clientLink(c.client));
+        info.appendChild(mailLink(c.client.email));
+        if (c.client.phone) info.appendChild(telLink(c.client.phone));
+      }
+      info.appendChild(el("span", "muted", SOURCE_LABELS[c.source] + ", opened " + formatDate(c.createdAt)));
+      info.appendChild(caseBadges(c));
+      box.appendChild(info);
+
+      var controls = el("div", "case-controls");
+      var titleFlag = saveFlag();
+      var title = el("input", "text-input");
+      title.value = c.title;
+      title.maxLength = 200;
+      controls.appendChild(fieldWrap("Title", caseField(c, "title", title, titleFlag, function (u) {
+        document.getElementById("view-title").textContent = u.title;
+      }), titleFlag));
+      var sFlag = saveFlag();
+      controls.appendChild(fieldWrap("Status", caseField(c, "status", selectBox(STATUS_LABELS, c.status, "Status"), sFlag, docsPrompt), sFlag));
+      var pFlag = saveFlag();
+      controls.appendChild(fieldWrap("Priority", caseField(c, "priority", selectBox(PRIORITY_LABELS, c.priority, "Priority"), pFlag), pFlag));
+      var dFlag = saveFlag();
+      var dl = el("input", "deadline-input");
+      dl.type = "date";
+      dl.value = c.deadline || "";
+      controls.appendChild(fieldWrap("Deadline", caseField(c, "deadline", dl, dFlag), dFlag));
+      var lFlag = saveFlag();
+      var link = el("input", "text-input wide-input");
+      link.type = "url";
+      link.placeholder = "https://... (your secure upload portal)";
+      link.value = c.uploadLink || "";
+      link.maxLength = 500;
+      controls.appendChild(fieldWrap("Upload link", caseField(c, "uploadLink", link, lFlag), lFlag));
+      var aFlag = saveFlag();
+      var archiveButton = el("button", "mini-button", c.archivedAt ? "Restore case" : "Archive case");
+      archiveButton.type = "button";
+      archiveButton.addEventListener("click", function () {
+        var archiving = !c.archivedAt;
+        if (archiving && !confirm("Archive this case? It is hidden from lists but kept, with its messages, for history. You can restore it.")) return;
+        archiveButton.disabled = true;
+        autoSave(aFlag, api("/admin/cases/" + c.id, { method: "PATCH", body: { archived: archiving } })).then(function (d) {
+          Object.assign(c, d.case);
+          archiveButton.textContent = c.archivedAt ? "Restore case" : "Archive case";
+        }, function () {}).then(function () { archiveButton.disabled = false; });
+      });
+      controls.appendChild(fieldWrap(null, archiveButton, aFlag));
+      box.appendChild(controls);
+      var prompt = el("p", "notice", "");
+      prompt.hidden = true;
+      box.appendChild(prompt);
+      function docsPrompt() { prompt.hidden = true; }
+
+      // What the client sent, then the conversation.
+      if (data.source) {
+        var list = el("ul", "intake-list");
+        var source = Object.assign({}, data.source, { client: c.client });
+        var card = data.source.kind === "intake_form" ? intakeCard(source) : consultationCard(source);
+        if (data.source.archivedAt) card.appendChild(el("p", "notice warning", "The client replaced this form with a newer one."));
+        if (data.source.kind === "intake_form" && !data.source.archivedAt) card.appendChild(commentsSection(data.comments || [], data.source.id));
+        list.appendChild(card);
+        box.appendChild(el("h2", null, data.source.kind === "intake_form" ? "Intake form" : "Free consultation answers"));
+        box.appendChild(list);
+      }
+
+      box.appendChild(el("h2", null, "Messages"));
+      var chat = openThread(c, c.title);
+      box.appendChild(chat.node);
+      chat.start();
+
+      CASE_SECTIONS.forEach(function (section) { section(box, data, c, prompt); });
+
+      box.appendChild(el("h2", null, "Activity"));
+      box.appendChild(timelineList(data.events.map(function (e) { return { text: eventText(e), at: e.createdAt, kind: e.type }; })));
+    }, function (err) {
+      if (current !== routeId) return;
+      box.textContent = "";
+      throw err;
+    });
+  }
+
+  // ---------- Clients, block and delete, calendar ----------
+  var clientsCache = [];
+
+  function fetchClients() {
+    return api("/admin/clients").then(function (data) {
+      clientsCache = data.clients;
+      return clientsCache;
+    });
+  }
+
+  function cell(content) {
+    var td = el("td");
+    if (content == null || content === "") td.appendChild(el("span", "muted", "None"));
+    else if (typeof content === "string") td.textContent = content;
+    else td.appendChild(content);
+    return td;
+  }
+
+  function emptyRow(body, columns, text) {
+    var tr = el("tr");
+    var td = el("td", "empty-row", text);
+    td.colSpan = columns;
+    tr.appendChild(td);
+    body.appendChild(tr);
+  }
+
+  function stageBadge(intake) {
+    if (!intake) return null;
+    return el("span", "badge " + intake.status, STAGE_LABELS[intake.status] || intake.status);
+  }
+
+  function accountBadge(client) {
+    return el("span", "badge " + (client.blocked ? "blocked" : "active"), client.blocked ? "Blocked" : "Active");
+  }
+
+  function waitingBadge(client) {
+    var waiting = (client.intake && client.intake.messages.lastFrom === "client") ||
+      (client.consultation && client.consultation.messages.lastFrom === "client");
+    return waiting ? el("span", "badge waiting", "Client waiting") : null;
+  }
+
+  var clientSort = { key: "createdAt", dir: -1 };
+  var clientSearch = "";
+
+  var CLIENT_COLUMNS = [
+    { key: "name", label: "Name", value: function (c) { return c.name; }, show: function (c) { return clientLink(c); } },
+    { key: "email", label: "Email", value: function (c) { return c.email; }, show: function (c) { return mailLink(c.email); } },
+    { key: "createdAt", label: "Joined", value: function (c) { return c.createdAt || ""; }, text: function (c) { return c.createdAt ? formatDate(c.createdAt) : ""; } },
+    { key: "form", label: "Intake form", value: function (c) { return c.intake ? "Yes" : "No"; }, show: function (c) {
+      return c.intake ? clientLink(c, "Open form") : null;
+    } },
+    { key: "taxYear", label: "Tax year", value: function (c) { return c.intake ? String(c.intake.taxYear) : ""; } },
+    { key: "status", label: "Status", value: function (c) { return c.intake ? STAGE_LABELS[c.intake.status] : ""; },
+      order: function (c) { return c.intake ? String(STAGES.indexOf(c.intake.status)) : ""; },
+      show: function (c) { return stageBadge(c.intake); } },
+    { key: "sent", label: "Form sent", value: function (c) { return c.intake ? c.intake.createdAt : ""; }, text: function (c) { return c.intake ? formatDate(c.intake.createdAt) : ""; } },
+    { key: "edited", label: "Last edited", value: function (c) { return c.intake && c.intake.updatedAt || ""; }, text: function (c) { return c.intake && c.intake.updatedAt ? formatDate(c.intake.updatedAt) : ""; } },
+    { key: "deadline", label: "Deadline", value: function (c) { return c.intake && c.intake.deadline || ""; }, text: function (c) { return c.intake ? formatDay(c.intake.deadline) : ""; } },
+    { key: "consultation", label: "Consultation", value: function (c) { return c.consultation ? c.consultation.createdAt : ""; }, text: function (c) { return c.consultation ? formatDate(c.consultation.createdAt) : ""; } },
+    { key: "messages", label: "Messages", value: function (c) { return waitingBadge(c) ? "Client waiting" : ""; }, show: waitingBadge },
+    { key: "account", label: "Account", value: function (c) { return c.blocked ? "Blocked" : "Active"; }, show: accountBadge },
+  ];
+
+  function columnText(col, c) {
+    return col.text ? col.text(c) : col.value(c);
+  }
+
+  function sortedClients(clients) {
+    var col = CLIENT_COLUMNS.filter(function (c) { return c.key === clientSort.key; })[0] || CLIENT_COLUMNS[2];
+    var order = col.order || col.value;
+    return clients.slice().sort(function (a, b) {
+      var x = String(order(a) || "").toLowerCase(), y = String(order(b) || "").toLowerCase();
+      if (!x !== !y) return x ? -1 : 1;
+      return x < y ? -clientSort.dir : x > y ? clientSort.dir : 0;
+    });
+  }
+
+  function matchesSearch(c) {
+    var q = clientSearch.trim().toLowerCase();
+    return !q || c.name.toLowerCase().indexOf(q) !== -1 || c.email.toLowerCase().indexOf(q) !== -1;
+  }
+
+  function renderClientsSheet() {
+    var table = document.getElementById("clients-table");
+    table.textContent = "";
+    var head = el("thead");
+    var tr = el("tr");
+    tr.appendChild(el("th", "row-num", "#"));
+    CLIENT_COLUMNS.forEach(function (col) {
+      var th = el("th");
+      var button = el("button", "sort-button", col.label);
+      button.type = "button";
+      var sorted = clientSort.key === col.key;
+      th.setAttribute("aria-sort", sorted ? (clientSort.dir > 0 ? "ascending" : "descending") : "none");
+      if (sorted) button.appendChild(el("span", "sort-arrow", clientSort.dir > 0 ? " ▲" : " ▼"));
+      button.addEventListener("click", function () {
+        clientSort = { key: col.key, dir: sorted ? -clientSort.dir : 1 };
+        renderClientsSheet();
+      });
+      th.appendChild(button);
+      tr.appendChild(th);
+    });
+    head.appendChild(tr);
+    table.appendChild(head);
+    var body = el("tbody");
+    var rows = sortedClients(clientsCache.filter(matchesSearch));
+    rows.forEach(function (c, i) {
+      var row = el("tr");
+      if (c.blocked) row.className = "is-blocked";
+      row.appendChild(el("td", "row-num", String(i + 1)));
+      CLIENT_COLUMNS.forEach(function (col) {
+        row.appendChild(cell(col.show ? col.show(c) : columnText(col, c)));
+      });
+      body.appendChild(row);
+    });
+    if (!rows.length) emptyRow(body, CLIENT_COLUMNS.length + 1, clientsCache.length ? "No clients match your search." : "No client accounts yet.");
+    table.appendChild(body);
+    document.getElementById("clients-count").textContent = rows.length + (rows.length === 1 ? " client" : " clients") +
+      (rows.length !== clientsCache.length ? " of " + clientsCache.length : "");
+  }
+
+  document.getElementById("clients-search").addEventListener("input", function (e) {
+    clientSearch = e.target.value;
+    renderClientsSheet();
+  });
+
+  // The sheet as a CSV file that opens in Excel. A cell starting with = + -
+  // or @ gets a leading apostrophe so Excel never runs it as a formula.
+  document.getElementById("clients-csv").addEventListener("click", function () {
+    function csvCell(value) {
+      var text = String(value == null ? "" : value);
+      if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+      return '"' + text.replace(/"/g, '""') + '"';
+    }
+    var lines = [CLIENT_COLUMNS.map(function (col) { return csvCell(col.label); }).join(",")];
+    sortedClients(clientsCache.filter(matchesSearch)).forEach(function (c) {
+      lines.push(CLIENT_COLUMNS.map(function (col) {
+        return csvCell(col.key === "form" ? (c.intake ? "Yes" : "No") : columnText(col, c));
+      }).join(","));
+    });
+    var blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    var link = el("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "818-clients-" + new Date().toISOString().slice(0, 10) + ".csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+  });
+
+  function loadClients() {
+    return fetchClients().then(renderClientsSheet);
+  }
+
+  function renderAccess() {
+    var body = document.querySelector("#access-table tbody");
+    body.textContent = "";
+    clientsCache.forEach(function (c) {
+      var tr = el("tr");
+      if (c.blocked) tr.className = "is-blocked";
+      var account = cell(accountBadge(c));
+      var actionsCell = el("td");
+      var actions = el("div", "row-actions");
+      actionsCell.appendChild(actions);
+      var flag = saveFlag();
+      var block = el("button", "mini-button", c.blocked ? "Unblock" : "Block");
+      block.type = "button";
+      block.addEventListener("click", function () {
+        var blocking = !c.blocked;
+        if (blocking && !confirm("Block " + c.name + "? They are logged out now and cannot log in until you unblock them.")) return;
+        block.disabled = true;
+        autoSave(flag, api("/admin/clients/" + c.id, { method: "PATCH", body: { blocked: blocking } })).then(function (data) {
+          c.blocked = data.client.blocked;
+          tr.className = c.blocked ? "is-blocked" : "";
+          account.textContent = "";
+          account.appendChild(accountBadge(c));
+          block.textContent = c.blocked ? "Unblock" : "Block";
+        }, function () {}).then(function () {
+          block.disabled = false;
+        });
+      });
+      actions.appendChild(block);
+      actions.appendChild(flag);
+      tr.appendChild(cell(clientLink(c)));
+      tr.appendChild(cell(mailLink(c.email)));
+      tr.appendChild(cell(stageBadge(c.intake)));
+      tr.appendChild(account);
+      tr.appendChild(actionsCell);
+      body.appendChild(tr);
+    });
+    if (!clientsCache.length) emptyRow(body, 5, "No client accounts yet.");
+  }
+
+  function loadAccess() {
+    return fetchClients().then(renderAccess);
+  }
+
+  var EVENT_TYPES = { created: "Form sent", edited: "Form edited", deadline: "Deadline", consult: "Consultation" };
+  var EVENT_SHORT = { created: "Sent", edited: "Edited", deadline: "Deadline", consult: "Consult" };
+  var calMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+
+  function dayKey(date) {
+    return date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
+  }
+
+  function calendarEvents() {
+    var byDay = {};
+    function add(key, type, client) {
+      (byDay[key] = byDay[key] || []).push({ type: type, client: client });
+    }
+    clientsCache.forEach(function (c) {
+      if (c.intake) {
+        add(dayKey(new Date(c.intake.createdAt)), "created", c);
+        if (c.intake.updatedAt) add(dayKey(new Date(c.intake.updatedAt)), "edited", c);
+        if (c.intake.deadline) add(c.intake.deadline, "deadline", c);
+      }
+      if (c.consultation) add(dayKey(new Date(c.consultation.createdAt)), "consult", c);
+    });
+    var order = Object.keys(EVENT_TYPES);
+    Object.keys(byDay).forEach(function (key) {
+      byDay[key].sort(function (a, b) { return order.indexOf(a.type) - order.indexOf(b.type); });
+    });
+    return byDay;
+  }
+
+  function renderCalendar() {
+    document.getElementById("cal-month").textContent = calMonth.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+    var grid = document.getElementById("cal-grid");
+    grid.textContent = "";
+    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].forEach(function (d) {
+      grid.appendChild(el("div", "cal-weekday", d));
+    });
+    var events = calendarEvents();
+    var today = dayKey(new Date());
+    var start = new Date(calMonth.getFullYear(), calMonth.getMonth(), 1 - calMonth.getDay());
+    var count = 0;
+    for (var i = 0; i < 42; i++) {
+      var day = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      if (i % 7 === 0 && i > 0 && day.getMonth() !== calMonth.getMonth()) break;
+      var key = dayKey(day);
+      var list = events[key] || [];
+      var inMonth = day.getMonth() === calMonth.getMonth();
+      var box = el("div", "cal-day" + (inMonth ? "" : " outside") + (key === today ? " today" : "") + (list.length ? "" : " no-events"));
+      var num = el("span", "cal-num");
+      num.appendChild(el("span", "cal-short", String(day.getDate())));
+      num.appendChild(el("span", "cal-long", day.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })));
+      box.appendChild(num);
+      list.forEach(function (event) {
+        var link = el("a", "cal-event " + event.type);
+        link.href = "#client/" + event.client.id;
+        link.appendChild(el("span", "cal-type", EVENT_SHORT[event.type]));
+        link.appendChild(el("span", "cal-name", event.client.name));
+        link.title = EVENT_TYPES[event.type] + ": " + event.client.name + " (" + event.client.email + ")";
+        box.appendChild(link);
+        if (inMonth) count++;
+      });
+      grid.appendChild(box);
+    }
+    document.getElementById("cal-summary").textContent = count ? count + (count === 1 ? " event" : " events") + " this month." : "Nothing this month.";
+  }
+
+  function moveMonth(step) {
+    calMonth = step === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1)
+      : new Date(calMonth.getFullYear(), calMonth.getMonth() + step, 1);
+    renderCalendar();
+  }
+  document.getElementById("cal-prev").addEventListener("click", function () { moveMonth(-1); });
+  document.getElementById("cal-next").addEventListener("click", function () { moveMonth(1); });
+  document.getElementById("cal-today").addEventListener("click", function () { moveMonth(0); });
+
+  function loadCalendar() {
+    return fetchClients().then(renderCalendar);
+  }
+
+  // ----- One client (until the full client file) -----
+  function loadClient(id, current) {
+    var box = document.getElementById("client-view");
+    loading(box);
+    return Promise.all([api("/admin/clients/" + id), api("/admin/cases" + query({ client: id, archived: true, tests: true, limit: 100 }))]).then(function (res) {
+      if (current !== routeId) return;
+      var data = res[0];
+      var c = data.client;
+      document.getElementById("view-title").textContent = c.name;
+      box.textContent = "";
+      var info = el("div", "client-info");
+      info.appendChild(mailLink(c.email));
+      if (c.createdAt) info.appendChild(el("span", null, "Joined " + formatDate(c.createdAt)));
+      info.appendChild(accountBadge(c));
+      box.appendChild(info);
+      box.appendChild(el("h2", null, "Cases"));
+      var list = el("ul", "case-list");
+      res[1].cases.forEach(function (k) {
+        var li = el("li");
+        li.appendChild(caseLink(k));
+        li.appendChild(statusBadge(k.status));
+        li.appendChild(caseBadges(k));
+        list.appendChild(li);
+      });
+      if (!res[1].cases.length) list.appendChild(el("li", "empty", "No cases yet."));
+      box.appendChild(list);
+    }, function (err) {
+      if (current !== routeId) return;
+      box.textContent = "";
+      throw err;
+    });
+  }
+
+  // ---------- Routing ----------
+  var VIEWS = {
+    cases: { title: "Cases", nav: "cases", load: loadCases },
+    case: { title: "Case", nav: "cases", load: loadCase, needsId: true },
+    clients: { title: "Clients", nav: "clients", load: loadClients },
+    client: { title: "Client", nav: "clients", load: loadClient, needsId: true },
+    access: { title: "Delete and block clients", nav: "access", load: loadAccess },
+    calendar: { title: "Calendar", nav: "calendar", load: loadCalendar },
+  };
+  var DEFAULT_VIEW = "cases";
+
+  function parseHash() {
+    var hash = location.hash.replace(/^#/, "");
+    var q = hash.indexOf("?");
+    var path = q === -1 ? hash : hash.slice(0, q);
+    var parts = path.split("/");
+    return { view: parts[0], id: parts[1], tab: parts[2], params: new URLSearchParams(q === -1 ? "" : hash.slice(q + 1)) };
+  }
+
+  function route() {
+    var h = parseHash();
+    // Old links: #intakes and #manage now live in Cases.
+    if (h.view === "intakes" || h.view === "manage") h.view = "cases";
+    var spec = VIEWS[h.view];
+    if (!spec || (spec.needsId && !/^[a-f0-9]{24}$/.test(h.id || ""))) {
+      h.view = DEFAULT_VIEW;
+      spec = VIEWS[DEFAULT_VIEW];
+    }
+    hashParams = h.params;
+    var current = ++routeId;
+    stopChats();
+    showError("portal-error", "");
+    document.querySelectorAll(".admin-view").forEach(function (section) {
+      section.hidden = section.id !== "view-" + h.view;
+    });
+    document.querySelectorAll(".admin-sidebar a").forEach(function (a) {
+      if (a.dataset.view === spec.nav) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    });
+    document.getElementById("view-title").textContent = spec.title;
+    document.title = spec.title + " | 818 Accounting Serve";
+    spec.load(h.id, current, h.tab).catch(function (err) {
+      if (current === routeId) showError("portal-error", err.message);
+    });
+  }
+
+  requireLogin("admin").then(function (user) {
+    watchIdle();
+    document.getElementById("user-name").textContent = user.name;
+    admin.hidden = false;
+    window.addEventListener("hashchange", function () {
+      route();
+      admin.scrollIntoView({ block: "start" });
+    });
+    route();
+  }).catch(function (err) {
+    showError("portal-error", err.message);
+  });
+})();

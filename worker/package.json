@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "wrangler dev --port 8787 --env-file ../.env",
     "hash-admin-password": "node scripts/hash-admin-password.mjs",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "migrate": "node --env-file-if-exists=../.env scripts/migrate.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
   },
   "dependencies": {
     "mongodb": "7.9.1"

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Client Intake Forms | 818 Accounting Serve</title>
+  <title>Cases | 818 Accounting Serve</title>
   <meta name="description" content="Client intake forms for 818 Accounting Serve staff.">
   <meta name="robots" content="noindex">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.818accountingserve.com wss://api.818accountingserve.com http://localhost:8787 http://127.0.0.1:8787 ws://localhost:8787 ws://127.0.0.1:8787; form-action 'self'; base-uri 'none'; object-src 'none'">
@@ -56,7 +56,7 @@
       <div class="portal wide">
         <div class="portal-head">
           <div>
-            <h1 id="view-title">Client intake forms</h1>
+            <h1 id="view-title">Cases</h1>
             <p class="portal-lead">Logged in as <strong id="user-name"></strong>. Every change you make saves to the database right away.</p>
           </div>
           <button class="link-button" type="button" data-logout>Log out</button>
@@ -64,21 +64,17 @@
         <p class="portal-error" id="portal-error" role="alert"></p>
         <div class="admin-layout" id="admin" hidden>
           <nav class="admin-sidebar" aria-label="Admin sections">
-            <a href="#intakes" data-view="intakes">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
-              Intake forms
+            <a href="#cases" data-view="cases">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="12" rx="1"/><rect x="17" y="3" width="4" height="8" rx="1"/></svg>
+              Cases
             </a>
             <a href="#clients" data-view="clients">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>
               Clients
-            </a>
-            <a href="#manage" data-view="manage">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-              Manage forms
             </a>
             <a href="#access" data-view="access">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M4.9 4.9l14.2 14.2"/></svg>
-              Delete &amp; block
+              Block clients
             </a>
             <a href="#calendar" data-view="calendar">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -87,19 +83,13 @@
           </nav>
 
           <div class="admin-main">
-            <!-- Every intake form, with comments and messages -->
-            <section class="admin-view" id="view-intakes" aria-label="Intake forms">
-              <div class="filters" role="group" aria-label="Show intake forms">
-                <button type="button" data-filter="new">Sent</button>
-                <button type="button" data-filter="reviewed">Received</button>
-                <button type="button" data-filter="answered">Answered</button>
-                <button type="button" data-filter="final">Final solution</button>
-                <button type="button" data-filter="all">All</button>
-              </div>
-              <ul class="intake-list" id="admin-list"></ul>
-
-              <h2>Free consultation requests</h2>
-              <ul class="intake-list" id="consult-list"></ul>
+            <!-- Every case: board or list (#cases), and one case (#case/<id>) -->
+            <section class="admin-view" id="view-cases" aria-label="Cases">
+              <div id="cases-body"></div>
+            </section>
+            <section class="admin-view" id="view-case" aria-label="Case" hidden>
+              <a class="client-link back-to" href="#cases"><span aria-hidden="true">&larr;</span> All cases</a>
+              <div id="case-body"></div>
             </section>
 
             <!-- Every client account as a sheet -->
@@ -115,30 +105,9 @@
               <p class="comments-hint">Click a column name to sort. Click a name or Open form to see that client's portal.</p>
             </section>
 
-            <!-- Status and deadline of each form -->
-            <section class="admin-view" id="view-manage" aria-label="Manage intake forms" hidden>
-              <div class="filters" role="group" aria-label="Show intake forms">
-                <button type="button" data-manage-filter="all">All</button>
-                <button type="button" data-manage-filter="new">Sent</button>
-                <button type="button" data-manage-filter="reviewed">Received</button>
-                <button type="button" data-manage-filter="answered">Answered</button>
-                <button type="button" data-manage-filter="final">Final solution</button>
-                <button type="button" data-manage-filter="no-deadline">No deadline</button>
-              </div>
-              <div class="sheet-wrap">
-                <table class="sheet" id="manage-table">
-                  <thead>
-                    <tr><th>Client</th><th>Tax year</th><th>Sent</th><th>Status</th><th>Deadline</th><th>Status changed</th></tr>
-                  </thead>
-                  <tbody></tbody>
-                </table>
-              </div>
-              <p class="comments-hint">The client sees the status on their dashboard tracker and the deadline on their form.</p>
-            </section>
-
             <!-- Block or delete accounts -->
             <section class="admin-view" id="view-access" aria-label="Delete and block clients" hidden>
-              <p class="notice warning" role="note"><strong>Block</strong> logs the client out at once and stops them from logging in until you unblock them; nothing is deleted. <strong>Delete</strong> permanently removes their account, intake form, consultation, your comments and your messages with them.</p>
+              <p class="notice warning" role="note"><strong>Block</strong> logs the client out at once and stops them from logging in until you unblock them; nothing is deleted.</p>
               <div class="sheet-wrap">
                 <table class="sheet" id="access-table">
                   <thead>
@@ -165,7 +134,7 @@
               </ul>
               <div class="cal-grid" id="cal-grid"></div>
               <p class="comments-hint" id="cal-summary"></p>
-              <p class="comments-hint">Click a name to open that client's portal. Set deadlines in Manage forms or on the client's form.</p>
+              <p class="comments-hint">Click a name to open that client. Set deadlines in Cases (List) or on the case page.</p>
             </section>
 
             <!-- One client's portal (#client/<id>) -->
@@ -236,6 +205,7 @@
 
   <script src="../src/js/main.js"></script>
   <script src="../src/js/chat.js"></script>
-  <script src="../src/js/portal.js?v=20261204"></script>
+  <script src="../src/js/portal.js?v=20261212"></script>
+  <script src="../src/js/admin.js?v=20261212"></script>
 </body>
 </html>
