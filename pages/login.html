@@ -63,8 +63,8 @@
           <label>Password
             <input type="password" name="password" autocomplete="current-password" required>
           </label>
-          <label id="code-row" hidden>Admin code
-            <input type="password" name="code" inputmode="numeric" autocomplete="off" maxlength="20">
+          <label id="code-row" hidden>Admin code or authenticator code
+            <input type="password" name="code" autocomplete="one-time-code" maxlength="20">
           </label>
           <p class="portal-error" id="portal-error" role="alert"></p>
           <button class="btn primary" type="submit">Log In <span aria-hidden="true">&rarr;</span></button>

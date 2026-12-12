@@ -17,6 +17,7 @@ import { publicIntake, publicConsultation, publicComment } from "./public.js";
 import { routes as clientRoutes } from "./clients.js";
 import { routes as noteRoutes } from "./notes.js";
 import { routes as checklistRoutes } from "./checklist.js";
+import { securityDoc, activeSecret, checkSecondFactor, startSetup, pendingSecret, verifyTotp, enable as enableTotp, disable as disableTotp, newRecoveryCodes, recoveryLeft } from "./totp.js";
 
 // Failed logins allowed per email and per IP address (and signups per IP)
 // in a LOGIN_WINDOW_MINUTES window. The window starts at the first attempt.
@@ -53,8 +54,8 @@ function commentsFor(db, userIds) {
 // update, so firing many requests at once cannot get past the limit. A
 // window that has expired (but not yet been swept by the TTL index) restarts
 // at 1. Keys always carry a prefix (email:, login-ip:, admin-ip:,
-// signup-ip:) so a typed-in "email" can never land on another counter such
-// as admin-code:<date>.
+// signup-ip:, admin-2fa:) so a typed-in "email" can never land on another
+// counter such as admin-code:<date>.
 async function takeAttempt(db, key, max, minutes = LOGIN_WINDOW_MINUTES) {
   const now = new Date();
   const live = { $gt: ["$expiresAt", now] };
@@ -160,12 +161,20 @@ async function adminLogin({ db, request, env }) {
   const password = String(b.password || "").slice(0, 200);
   const code = String(b.code || "").replace(/\s/g, "").slice(0, 20);
   const today = laToday();
-  const expected = expectedAdminCode(today);
-  if (!env.ADMIN_PASSWORD_HASH || !expected) {
-    console.error("ADMIN_PASSWORD_HASH or the admin code rule (src/admin-code.js) is missing; admin login is disabled");
+  if (!env.ADMIN_PASSWORD_HASH) {
+    console.error("ADMIN_PASSWORD_HASH is missing; admin login is disabled");
     throw new HttpError(503, "Admin login is not set up.");
   }
-  if (!code) throw new HttpError(400, "Enter your admin code.");
+  // With two-factor on, the second step is the authenticator code (or a
+  // recovery code) instead of the daily admin code.
+  const security = await securityDoc(db);
+  const twoFactor = Boolean(await activeSecret(env, security));
+  const expected = twoFactor ? null : expectedAdminCode(today);
+  if (!twoFactor && !expected) {
+    console.error("The admin code rule (src/admin-code.js) is missing and two-factor is off; admin login is disabled");
+    throw new HttpError(503, "Admin login is not set up.");
+  }
+  if (!code) throw new HttpError(400, twoFactor ? "Enter the code from your authenticator app." : "Enter your admin code.");
 
   const key = "admin-ip:" + clientIp(request);
   await takeAttempt(db, key, MAX_FAILED_ADMIN_LOGINS);
@@ -175,9 +184,10 @@ async function adminLogin({ db, request, env }) {
     throw new HttpError(429, "Admin login is closed for today. Please try again tomorrow.");
   }
   // One message covers either check failing, so a response never says the
-  // password alone was right.
+  // password alone was right. The second factor is only checked after the
+  // right password, so a wrong password never uses up a recovery code.
   const passwordOk = await verifyPassword(password, env.ADMIN_PASSWORD_HASH);
-  const codeOk = sameText(code, String(expected));
+  const codeOk = passwordOk && (twoFactor ? Boolean(await checkSecondFactor(db, env, security, code)) : sameText(code, String(expected)));
   if (passwordOk && !codeOk) {
     console.error("Admin login: right password, wrong code");
     await db.collection("login_failures").updateOne(
@@ -190,6 +200,61 @@ async function adminLogin({ db, request, env }) {
   await clearAttempts(db, key);
   const token = await createSession(db, null, { admin: await adminKey(env) });
   return [{ user: publicUser(ADMIN) }, 200, sessionCookie(request, token, true)];
+}
+
+// ---------- Garo's two-factor settings (see totp.js) ----------
+
+async function twoFactorStatus({ db, request, env }) {
+  await requireUser(db, request, env, "admin");
+  const doc = await securityDoc(db);
+  const enabled = Boolean(await activeSecret(env, doc));
+  return [{ enabled, enabledAt: enabled ? doc.enabledAt : null, recoveryLeft: enabled ? recoveryLeft(doc) : 0 }, 200];
+}
+
+async function twoFactorSetup({ db, request, env }) {
+  await requireUser(db, request, env, "admin");
+  if (await activeSecret(env, await securityDoc(db))) throw new HttpError(400, "Two-factor login is already on. Turn it off first to set up a new app.");
+  return [await startSetup(db, env), 200];
+}
+
+// Codes typed on the settings page are limited like logins.
+async function settingsCode(db, request) {
+  const code = String((await readJson(request)).code || "").replace(/\s/g, "").slice(0, 20);
+  if (!code) throw new HttpError(400, "Enter the code from your authenticator app.");
+  await takeAttempt(db, "admin-2fa:" + clientIp(request), 5);
+  return code;
+}
+
+async function twoFactorEnable({ db, request, env }) {
+  await requireUser(db, request, env, "admin");
+  const code = await settingsCode(db, request);
+  const secret = await pendingSecret(env, await securityDoc(db));
+  if (!secret) throw new HttpError(400, "Start the setup again: it expired or was not started.");
+  const step = await verifyTotp(secret, code);
+  if (step == null) throw new HttpError(400, "That code did not match. Check the time on your phone and try the newest code.");
+  const recoveryCodes = await enableTotp(db, env, secret, step);
+  await clearAttempts(db, "admin-2fa:" + clientIp(request));
+  return [{ enabled: true, recoveryCodes }, 200];
+}
+
+async function twoFactorNewCodes({ db, request, env }) {
+  await requireUser(db, request, env, "admin");
+  const code = await settingsCode(db, request);
+  const doc = await securityDoc(db);
+  if (!(await checkSecondFactor(db, env, doc, code))) throw new HttpError(400, "That code did not match.");
+  const { codes, stored } = await newRecoveryCodes();
+  await db.collection("adminSecurity").updateOne({ _id: doc._id }, { $set: { recovery: stored } });
+  await clearAttempts(db, "admin-2fa:" + clientIp(request));
+  return [{ recoveryCodes: codes }, 200];
+}
+
+async function twoFactorDisable({ db, request, env }) {
+  await requireUser(db, request, env, "admin");
+  const code = await settingsCode(db, request);
+  if (!(await checkSecondFactor(db, env, await securityDoc(db), code))) throw new HttpError(400, "That code did not match.");
+  await disableTotp(db);
+  await clearAttempts(db, "admin-2fa:" + clientIp(request));
+  return [{ enabled: false }, 200];
 }
 
 async function logout({ db, request }) {
@@ -422,6 +487,11 @@ const ROUTES = [
   ["POST", /^\/auth\/login$/, login],
   ["POST", /^\/auth\/admin-login$/, adminLogin],
   ["POST", /^\/auth\/logout$/, logout],
+  ["GET", /^\/admin\/2fa$/, twoFactorStatus],
+  ["POST", /^\/admin\/2fa\/setup$/, twoFactorSetup],
+  ["POST", /^\/admin\/2fa\/enable$/, twoFactorEnable],
+  ["POST", /^\/admin\/2fa\/recovery-codes$/, twoFactorNewCodes],
+  ["POST", /^\/admin\/2fa\/disable$/, twoFactorDisable],
   ["GET", /^\/auth\/me$/, me],
   ["POST", /^\/intake$/, submitIntake],
   ["GET", /^\/intake$/, myIntake],

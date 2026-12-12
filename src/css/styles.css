@@ -1183,3 +1183,9 @@ body.chat-locked { overflow: hidden; }
 .confirm-dialog textarea { width: 100%; margin-bottom: 16px; }
 .my-docs header .pill { margin-left: auto; }
 .my-docs + .my-docs { margin-top: 12px; }
+
+/* Two-factor setup */
+.setup-steps { margin: 12px 0 12px 20px; display: grid; gap: 8px; }
+.setup-key { font-family: "Space Mono", ui-monospace, monospace; font-size: 15px; background: var(--blue-100); padding: 2px 8px; border-radius: 6px; overflow-wrap: anywhere; }
+.recovery-box { margin-top: 16px; display: grid; gap: 10px; justify-items: start; }
+.recovery-codes { columns: 2; font-family: "Space Mono", ui-monospace, monospace; font-size: 15px; padding-left: 24px; }

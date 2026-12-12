@@ -2175,6 +2175,115 @@
     });
   } });
 
+  // ---------- Security: two-factor login ----------
+  function codeForm(buttonText, onCode, danger) {
+    var form = el("form", "form inline-form");
+    var input = el("input");
+    input.autocomplete = "one-time-code";
+    input.maxLength = 20;
+    input.required = true;
+    input.placeholder = "123456";
+    form.appendChild(fieldWrap("Authenticator or recovery code", input));
+    var button = el("button", "pill" + (danger ? " danger" : ""), buttonText);
+    button.type = "submit";
+    form.appendChild(button);
+    var error = el("p", "portal-error");
+    error.setAttribute("role", "alert");
+    form.appendChild(error);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      button.disabled = true;
+      error.textContent = "";
+      onCode(input.value).catch(function (err) {
+        error.textContent = err.message;
+        button.disabled = false;
+      });
+    });
+    return form;
+  }
+
+  function showRecoveryCodes(box, codes) {
+    var note = el("div", "notice warning recovery-box");
+    note.appendChild(el("strong", null, "Save these recovery codes now. "));
+    note.appendChild(document.createTextNode("Each one logs you in once if you lose your phone. They will not be shown again."));
+    var list = el("ol", "recovery-codes");
+    codes.forEach(function (c) { list.appendChild(el("li", null, c)); });
+    note.appendChild(list);
+    var download = el("button", "mini-button", "Download as a text file");
+    download.type = "button";
+    download.addEventListener("click", function () {
+      var blob = new Blob(["818 Accounting Serve admin recovery codes\r\nEach code works once.\r\n\r\n" + codes.join("\r\n") + "\r\n"], { type: "text/plain" });
+      var a = el("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "818-recovery-codes.txt";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    });
+    note.appendChild(download);
+    box.appendChild(note);
+  }
+
+  SETTINGS_SECTIONS.push({ order: 40, render: function (box) {
+    var section = settingsSection("Security", "Two-factor login: after your password, enter the 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password and others) instead of the daily admin code.");
+    box.appendChild(section);
+    var body = el("div");
+    section.appendChild(body);
+    function render() {
+      body.textContent = "";
+      return api("/admin/2fa").then(function (st) {
+        if (st.enabled) {
+          body.appendChild(el("p", null, "Two-factor login is on since " + formatDate(st.enabledAt) + ". Recovery codes left: " + st.recoveryLeft + "."));
+          body.appendChild(el("h3", null, "New recovery codes"));
+          body.appendChild(el("p", "comments-hint", "Replaces all your recovery codes."));
+          body.appendChild(codeForm("Make new codes", function (code) {
+            return api("/admin/2fa/recovery-codes", { method: "POST", body: { code: code } }).then(function (d) {
+              render().then(function () { showRecoveryCodes(body, d.recoveryCodes); });
+            });
+          }));
+          body.appendChild(el("h3", null, "Turn off two-factor login"));
+          body.appendChild(el("p", "comments-hint", "Login goes back to your password and the daily admin code."));
+          body.appendChild(codeForm("Turn off", function (code) {
+            return api("/admin/2fa/disable", { method: "POST", body: { code: code } }).then(render);
+          }, true));
+          return;
+        }
+        body.appendChild(el("p", null, "Two-factor login is off."));
+        var start = el("button", "pill", "Set up an authenticator app");
+        start.type = "button";
+        body.appendChild(start);
+        start.addEventListener("click", function () {
+          start.disabled = true;
+          api("/admin/2fa/setup", { method: "POST", body: {} }).then(function (d) {
+            start.remove();
+            var steps = el("ol", "setup-steps");
+            var one = el("li");
+            one.appendChild(document.createTextNode("In your authenticator app, add an account and choose to enter a setup key. Account: 818 Accounting Serve. Key: "));
+            one.appendChild(el("code", "setup-key", d.secret.replace(/(.{4})/g, "$1 ").trim()));
+            one.appendChild(document.createTextNode(" (time based). On your phone you can also tap "));
+            var link = el("a", "client-link", "this setup link");
+            link.href = d.uri;
+            one.appendChild(link);
+            one.appendChild(document.createTextNode("."));
+            steps.appendChild(one);
+            steps.appendChild(el("li", null, "Type the 6-digit code the app shows to finish."));
+            body.appendChild(steps);
+            body.appendChild(codeForm("Turn on", function (code) {
+              return api("/admin/2fa/enable", { method: "POST", body: { code: code } }).then(function (r) {
+                render().then(function () { showRecoveryCodes(body, r.recoveryCodes); });
+              });
+            }));
+          }, function (err) {
+            start.disabled = false;
+            body.appendChild(el("p", "portal-error", err.message));
+          });
+        });
+      });
+    }
+    return render();
+  } });
+
   // ---------- Routing ----------
   var VIEWS = {
     dashboard: { title: "Dashboard", nav: "dashboard", load: loadDashboard },
