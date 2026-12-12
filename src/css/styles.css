@@ -1062,3 +1062,17 @@ body.chat-locked { overflow: hidden; }
   .case-tools .pill { margin-left: 0; }
   .board { grid-auto-columns: minmax(200px, 80%); }
 }
+
+/* Dashboard */
+.stat-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 8px; }
+.stat-tile { display: grid; gap: 2px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 20px; background: var(--white); }
+.stat-tile:hover { border-color: var(--blue-500); }
+.stat-tile.has-items { border-color: var(--blue-300); background: var(--blue-100); }
+.stat-num { font-size: 32px; font-weight: 800; line-height: 1.1; color: var(--blue-900); }
+.stat-label { font-weight: 800; }
+.stat-tile small { font-size: 12px; }
+.dash-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
+.dash-panel h2 { font-size: 18px; margin: 24px 0 12px; }
+.dash-wide { grid-column: 1 / -1; }
+.overdue { color: var(--error); font-weight: 700; }
+@media (max-width: 960px) { .dash-grid { grid-template-columns: 1fr; } }

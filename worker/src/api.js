@@ -10,6 +10,7 @@ import { validateConsultation } from "./consultation.js";
 import { HttpError, headers, reply, readJson, clientIp, requireUser, toDay } from "./http.js";
 import { ensureCase, archiveCasesOf, STATUS_FOR_STAGE, NOT_ARCHIVED, routes as caseRoutes } from "./cases.js";
 import { logEvent } from "./events.js";
+import { routes as dashboardRoutes } from "./dashboard.js";
 import { threadFor, sideOf, publicMessage, room, postMessage } from "./messaging.js";
 
 // Failed logins allowed per email and per IP address (and signups per IP)
@@ -581,6 +582,7 @@ const ROUTES = [
   ["GET", /^\/(?<kind>intakes|consultations|cases)\/(?<id>[^/]+)\/messages$/, listMessages],
   ["POST", /^\/(?<kind>intakes|consultations|cases)\/(?<id>[^/]+)\/messages$/, sendMessage],
   ...caseRoutes,
+  ...dashboardRoutes,
 ];
 
 // GET /intakes/:id/live or /consultations/:id/live with Upgrade: websocket.

@@ -227,7 +227,7 @@ export async function caseFilter(db, params, ObjectId) {
   if (SOURCES[source]) filter.source = source;
   if (params.get("client")) filter.userId = toId(ObjectId, params.get("client"), "Client not found.");
   const queue = params.get("queue");
-  if (queue === "docs_missing") and.push({ _id: { $in: await casesWithMissingDocs(db) } });
+  if (queue === "docs_missing") and.push({ _id: { $in: await casesWithMissingDocs(db) }, status: { $nin: DONE_STATUSES } });
   else if (queueFilter(queue)) and.push(queueFilter(queue));
   const q = (params.get("q") || "").trim().slice(0, 100);
   if (q) {

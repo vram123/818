@@ -26,7 +26,7 @@
   var PRIORITY_LABELS = { low: "Low", normal: "Normal", high: "High" };
   var SOURCE_LABELS = { intake_form: "Intake form", free_consultation: "Free consultation", manual: "Added by Garo" };
   var QUEUE_LABELS = {
-    "": "All open and closed",
+    "": "All cases",
     new: "New requests",
     waiting_on_me: "Waiting on me",
     waiting_on_client: "Waiting on client",
@@ -349,7 +349,7 @@
     top.appendChild(caseLink(c, c.client ? c.client.name : c.title));
     top.appendChild(el("small", "muted", ageText(c.createdAt)));
     card.appendChild(top);
-    card.appendChild(el("p", "case-card-title", c.title + " · " + SOURCE_LABELS[c.source]));
+    card.appendChild(el("p", "case-card-title", c.title === SOURCE_LABELS[c.source] ? c.title : c.title + " · " + SOURCE_LABELS[c.source]));
     if (c.helpWanted && c.helpWanted.length) card.appendChild(el("p", "case-card-help", c.helpWanted.join(", ")));
     var badges = caseBadges(c);
     if (badges.childNodes.length) card.appendChild(badges);
@@ -969,8 +969,92 @@
     });
   }
 
+  // ---------- Dashboard ----------
+  var COUNTERS = [
+    ["new", "New requests", "Not contacted yet"],
+    ["waiting_on_me", "Waiting on me", "Client sent the last message"],
+    ["waiting_on_client", "Waiting on client", "You spoke last, or asked for documents"],
+    ["docs_missing", "Docs missing", "Required documents not in yet"],
+    ["solutions_due", "Solutions due", "Deadline within 7 days or past"],
+  ];
+  // Widgets other sections add to the dashboard: function (box, data).
+  var DASHBOARD_WIDGETS = [];
+
+  function caseLine(c, extra) {
+    var li = el("li");
+    li.appendChild(caseLink(c, (c.client ? c.client.name : "Deleted account") + ": " + c.title));
+    if (extra) li.appendChild(extra);
+    li.appendChild(caseBadges(c));
+    return li;
+  }
+
+  function loadDashboard(arg, current) {
+    var box = document.getElementById("dashboard-body");
+    loading(box);
+    return api("/admin/dashboard").then(function (data) {
+      if (current !== routeId) return;
+      box.textContent = "";
+      var tiles = el("div", "stat-tiles");
+      COUNTERS.forEach(function (c) {
+        var a = el("a", "stat-tile" + (data.counts[c[0]] ? " has-items" : ""));
+        a.href = "#cases?queue=" + c[0];
+        a.appendChild(el("span", "stat-num", String(data.counts[c[0]])));
+        a.appendChild(el("span", "stat-label", c[1]));
+        a.appendChild(el("small", "muted", c[2]));
+        tiles.appendChild(a);
+      });
+      box.appendChild(tiles);
+
+      var grid = el("div", "dash-grid");
+      box.appendChild(grid);
+      function panel(title) {
+        var p = el("section", "dash-panel");
+        p.appendChild(el("h2", null, title));
+        grid.appendChild(p);
+        return p;
+      }
+
+      var waiting = panel("Oldest unanswered");
+      var wl = el("ul", "case-list");
+      data.oldestWaiting.forEach(function (c) {
+        wl.appendChild(caseLine(c, el("small", "muted", "waiting " + ageText(c.lastClientActivityAt))));
+      });
+      if (!data.oldestWaiting.length) wl.appendChild(el("li", "empty", "Nobody is waiting on you. Nice work."));
+      waiting.appendChild(wl);
+
+      var due = panel("Upcoming deadlines");
+      var dl = el("ul", "case-list");
+      data.deadlines.forEach(function (c) {
+        var overdue = c.deadline < data.today;
+        dl.appendChild(caseLine(c, el("small", overdue ? "overdue" : "muted", (overdue ? "overdue since " : "due ") + formatDay(c.deadline))));
+      });
+      if (!data.deadlines.length) dl.appendChild(el("li", "empty", "No deadlines in the next 45 days. Set one on a case to see it here."));
+      due.appendChild(dl);
+
+      DASHBOARD_WIDGETS.forEach(function (widget) { widget(panel, data); });
+
+      var activity = panel("Recent activity");
+      activity.classList.add("dash-wide");
+      var al = el("ol", "timeline");
+      data.activity.forEach(function (e) {
+        var li = el("li", "timeline-item " + e.type);
+        var line = el("span", "timeline-text");
+        var link = el("a", "client-link", (e.clientName || "Deleted account") + ", " + e.caseTitle);
+        link.href = "#case/" + e.caseId;
+        line.appendChild(link);
+        line.appendChild(document.createTextNode(": " + eventText(e)));
+        li.appendChild(line);
+        li.appendChild(el("small", "muted", formatDateTime(e.createdAt)));
+        al.appendChild(li);
+      });
+      if (!data.activity.length) al.appendChild(el("li", "empty", "No activity yet. New requests and messages show up here."));
+      activity.appendChild(al);
+    });
+  }
+
   // ---------- Routing ----------
   var VIEWS = {
+    dashboard: { title: "Dashboard", nav: "dashboard", load: loadDashboard },
     cases: { title: "Cases", nav: "cases", load: loadCases },
     case: { title: "Case", nav: "cases", load: loadCase, needsId: true },
     clients: { title: "Clients", nav: "clients", load: loadClients },
@@ -978,7 +1062,7 @@
     access: { title: "Delete and block clients", nav: "access", load: loadAccess },
     calendar: { title: "Calendar", nav: "calendar", load: loadCalendar },
   };
-  var DEFAULT_VIEW = "cases";
+  var DEFAULT_VIEW = "dashboard";
 
   function parseHash() {
     var hash = location.hash.replace(/^#/, "");

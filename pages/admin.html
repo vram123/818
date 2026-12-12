@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Cases | 818 Accounting Serve</title>
+  <title>Dashboard | 818 Accounting Serve</title>
   <meta name="description" content="Client intake forms for 818 Accounting Serve staff.">
   <meta name="robots" content="noindex">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.818accountingserve.com wss://api.818accountingserve.com http://localhost:8787 http://127.0.0.1:8787 ws://localhost:8787 ws://127.0.0.1:8787; form-action 'self'; base-uri 'none'; object-src 'none'">
@@ -56,7 +56,7 @@
       <div class="portal wide">
         <div class="portal-head">
           <div>
-            <h1 id="view-title">Cases</h1>
+            <h1 id="view-title">Dashboard</h1>
             <p class="portal-lead">Logged in as <strong id="user-name"></strong>. Every change you make saves to the database right away.</p>
           </div>
           <button class="link-button" type="button" data-logout>Log out</button>
@@ -64,6 +64,10 @@
         <p class="portal-error" id="portal-error" role="alert"></p>
         <div class="admin-layout" id="admin" hidden>
           <nav class="admin-sidebar" aria-label="Admin sections">
+            <a href="#dashboard" data-view="dashboard">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg>
+              Dashboard
+            </a>
             <a href="#cases" data-view="cases">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="12" rx="1"/><rect x="17" y="3" width="4" height="8" rx="1"/></svg>
               Cases
@@ -83,8 +87,13 @@
           </nav>
 
           <div class="admin-main">
+            <!-- Home screen: counters, oldest unanswered, deadlines, activity -->
+            <section class="admin-view" id="view-dashboard" aria-label="Dashboard">
+              <div id="dashboard-body"></div>
+            </section>
+
             <!-- Every case: board or list (#cases), and one case (#case/<id>) -->
-            <section class="admin-view" id="view-cases" aria-label="Cases">
+            <section class="admin-view" id="view-cases" aria-label="Cases" hidden>
               <div id="cases-body"></div>
             </section>
             <section class="admin-view" id="view-case" aria-label="Case" hidden>
