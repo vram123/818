@@ -1645,6 +1645,200 @@
     return chain;
   }
 
+  // ---------- Internal notes and tasks ----------
+  // Only Garo sees these; they are never sent to a client.
+  function notesPanel(notes, owner) {
+    var box = el("div", "notes-panel");
+    var list = el("ul", "note-list");
+    box.appendChild(list);
+    function empty() {
+      if (!list.querySelector(".note") && !list.querySelector(".empty")) list.appendChild(el("li", "empty", "No notes yet. Add what you want to remember about this client; they never see it."));
+    }
+    function item(n) {
+      var li = el("li", "note" + (n.pinned ? " pinned" : ""));
+      var text = el("p", "note-body", n.body);
+      li.appendChild(text);
+      var meta = el("div", "comment-meta");
+      meta.appendChild(el("small", "muted", (n.pinned ? "Pinned. " : "") + formatDateTime(n.updatedAt || n.createdAt)));
+      var flag = saveFlag();
+      var pin = el("button", "link-button", n.pinned ? "Unpin" : "Pin");
+      pin.type = "button";
+      pin.addEventListener("click", function () {
+        autoSave(flag, api("/admin/notes/" + n.id, { method: "PATCH", body: { pinned: !n.pinned } })).then(function (d) {
+          li.replaceWith(item(d.note));
+        }, function () {});
+      });
+      var edit = el("button", "link-button", "Edit");
+      edit.type = "button";
+      edit.addEventListener("click", function () {
+        var area = el("textarea", "text-input template-body");
+        area.value = n.body;
+        area.maxLength = 5000;
+        area.setAttribute("aria-label", "Edit note");
+        text.replaceWith(area);
+        area.focus();
+        area.addEventListener("change", function () {
+          autoSave(flag, api("/admin/notes/" + n.id, { method: "PATCH", body: { body: area.value } })).then(function (d) {
+            li.replaceWith(item(d.note));
+          }, function () {});
+        });
+      });
+      var remove = el("button", "link-button", "Delete");
+      remove.type = "button";
+      remove.addEventListener("click", function () {
+        confirmDialog("Delete this note?", "It cannot be brought back.", { confirm: "Delete", danger: true }).then(function (yes) {
+          if (!yes) return;
+          autoSave(flag, api("/admin/notes/" + n.id, { method: "DELETE" })).then(function () { li.remove(); empty(); }, function () {});
+        });
+      });
+      meta.appendChild(pin);
+      meta.appendChild(edit);
+      meta.appendChild(remove);
+      meta.appendChild(flag);
+      li.appendChild(meta);
+      return li;
+    }
+    notes.forEach(function (n) { list.appendChild(item(n)); });
+    empty();
+    var form = el("form", "form comment-form");
+    var area = el("textarea");
+    area.required = true;
+    area.maxLength = 5000;
+    area.placeholder = "Only you see this note";
+    area.setAttribute("aria-label", "New note");
+    form.appendChild(area);
+    var error = el("p", "portal-error");
+    error.setAttribute("role", "alert");
+    form.appendChild(error);
+    var add = el("button", "pill", "Add note");
+    add.type = "submit";
+    form.appendChild(add);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      add.disabled = true;
+      error.textContent = "";
+      api("/admin/notes", { method: "POST", body: Object.assign({ body: area.value }, owner) }).then(function (d) {
+        var e2 = list.querySelector(".empty");
+        if (e2) e2.remove();
+        list.insertBefore(item(d.note), list.querySelector(".note:not(.pinned)"));
+        area.value = "";
+      }, function (err) { error.textContent = err.message; }).then(function () { add.disabled = false; });
+    });
+    box.appendChild(form);
+    return box;
+  }
+
+  function taskItem(t, showWhere) {
+    var li = el("li", "task" + (t.status === "done" ? " done" : ""));
+    var flag = saveFlag();
+    var check = el("input");
+    check.type = "checkbox";
+    check.checked = t.status === "done";
+    check.setAttribute("aria-label", "Done: " + t.title);
+    check.addEventListener("change", function () {
+      autoSave(flag, api("/admin/tasks/" + t.id, { method: "PATCH", body: { status: check.checked ? "done" : "open" } })).then(function (d) {
+        t.status = d.task.status;
+        li.classList.toggle("done", t.status === "done");
+      }, function () { check.checked = t.status === "done"; });
+    });
+    li.appendChild(check);
+    var main = el("span", "task-main");
+    main.appendChild(el("span", "task-title", t.title));
+    if (showWhere && (t.clientName || t.caseTitle)) {
+      var where = t.caseId ? el("a", "client-link", (t.clientName ? t.clientName + ", " : "") + t.caseTitle) : el("a", "client-link", t.clientName);
+      where.href = t.caseId ? "#case/" + t.caseId : "#client/" + t.clientId;
+      main.appendChild(where);
+    }
+    li.appendChild(main);
+    var due = el("input", "deadline-input");
+    due.type = "date";
+    due.value = t.dueDate || "";
+    due.setAttribute("aria-label", "Due date for " + t.title);
+    due.addEventListener("change", function () {
+      autoSave(flag, api("/admin/tasks/" + t.id, { method: "PATCH", body: { dueDate: due.value || null } })).then(function (d) {
+        t.dueDate = d.task.dueDate;
+      }, function () { due.value = t.dueDate || ""; });
+    });
+    li.appendChild(due);
+    var remove = el("button", "link-button", "Delete");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "Delete task " + t.title);
+    remove.addEventListener("click", function () {
+      autoSave(flag, api("/admin/tasks/" + t.id, { method: "DELETE" })).then(function () { li.remove(); }, function () {});
+    });
+    li.appendChild(remove);
+    li.appendChild(flag);
+    return li;
+  }
+
+  function tasksPanel(tasks, owner) {
+    var box = el("div", "tasks-panel");
+    var list = el("ul", "task-list");
+    tasks.forEach(function (t) { list.appendChild(taskItem(t)); });
+    if (!tasks.length) list.appendChild(el("li", "empty", "No tasks. Add one below to remind yourself of a next step."));
+    box.appendChild(list);
+    var form = el("form", "form inline-form task-form");
+    var title = el("input");
+    title.required = true;
+    title.maxLength = 200;
+    title.placeholder = "For example: call about the 1099";
+    var due = el("input");
+    due.type = "date";
+    form.appendChild(fieldWrap("New task", title));
+    form.appendChild(fieldWrap("Due", due));
+    var add = el("button", "pill", "Add task");
+    add.type = "submit";
+    form.appendChild(add);
+    var error = el("p", "portal-error");
+    error.setAttribute("role", "alert");
+    form.appendChild(error);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      add.disabled = true;
+      error.textContent = "";
+      api("/admin/tasks", { method: "POST", body: Object.assign({ title: title.value, dueDate: due.value || null }, owner) }).then(function (d) {
+        var e2 = list.querySelector(".empty");
+        if (e2) e2.remove();
+        list.appendChild(taskItem(d.task));
+        form.reset();
+      }, function (err) { error.textContent = err.message; }).then(function () { add.disabled = false; });
+    });
+    box.appendChild(form);
+    return box;
+  }
+
+  CASE_SECTIONS.push(function (box, data, c) {
+    box.appendChild(el("h2", null, "Internal notes"));
+    box.appendChild(el("p", "comments-hint", "Only you see notes and tasks. They are never shown to the client."));
+    box.appendChild(notesPanel(data.notes || [], { caseId: c.id }));
+    box.appendChild(el("h2", null, "Tasks"));
+    box.appendChild(tasksPanel(data.tasks || [], { caseId: c.id }));
+  });
+
+  CLIENT_TABS.splice(3, 0, { key: "notes", label: "Notes and tasks", render: function (box, data, c) {
+    box.appendChild(el("p", "comments-hint", "Only you see notes and tasks. They are never shown to the client."));
+    box.appendChild(el("h3", null, "Notes"));
+    box.appendChild(notesPanel(data.notes || [], { clientId: c.id }));
+    box.appendChild(el("h3", null, "Tasks"));
+    box.appendChild(tasksPanel(data.tasks || [], { clientId: c.id }));
+  } });
+
+  DASHBOARD_WIDGETS.push(function (panel, data) {
+    var p = panel("My tasks");
+    var groups = [["overdue", "Overdue"], ["today", "Due today"], ["upcoming", "Next two weeks"], ["someday", "No due date"]];
+    var any = false;
+    groups.forEach(function (g) {
+      var tasks = (data.tasks && data.tasks[g[0]]) || [];
+      if (!tasks.length) return;
+      any = true;
+      p.appendChild(el("h3", "task-group" + (g[0] === "overdue" ? " overdue" : ""), g[1] + " (" + tasks.length + ")"));
+      var list = el("ul", "task-list");
+      tasks.forEach(function (t) { list.appendChild(taskItem(t, true)); });
+      p.appendChild(list);
+    });
+    if (!any) p.appendChild(el("p", "muted", "No open tasks. Add tasks on a case or a client's file."));
+  });
+
   // ---------- Routing ----------
   var VIEWS = {
     dashboard: { title: "Dashboard", nav: "dashboard", load: loadDashboard },

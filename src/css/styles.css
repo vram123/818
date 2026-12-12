@@ -1145,3 +1145,21 @@ body.chat-locked { overflow: hidden; }
 .confirm-dialog p { color: var(--muted); margin-bottom: 16px; }
 .confirm-dialog .confirm-typed { flex-direction: column; align-items: stretch; gap: 6px; margin-bottom: 16px; display: flex; }
 .confirm-dialog .row-actions { display: flex; justify-content: flex-end; gap: 10px; }
+
+/* Notes and tasks */
+.note-list, .task-list { list-style: none; display: grid; gap: 8px; margin: 10px 0 14px; }
+.note-list .empty, .task-list .empty { color: var(--muted); font-size: 15px; }
+.note { background: var(--warn-bg); border-radius: 12px; padding: 12px 14px; }
+.note.pinned { border-left: 4px solid var(--warn-line); }
+.note-body { font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note .comment-meta { justify-content: flex-start; gap: 14px; flex-wrap: wrap; }
+.note .link-button { font-size: 13px; padding: 0; }
+.task { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; }
+.task input[type="checkbox"] { width: 18px; height: 18px; }
+.task-main { flex: 1 1 200px; display: grid; gap: 2px; }
+.task-title { font-weight: 600; overflow-wrap: anywhere; }
+.task.done .task-title { text-decoration: line-through; color: var(--muted); }
+.task .client-link { font-size: 13px; font-weight: 600; }
+.task .link-button { font-size: 13px; padding: 0; }
+.portal .task-group { font-size: 14px; font-weight: 800; margin: 10px 0 4px; }
+.task-group.overdue { color: var(--error); }
